@@ -1,0 +1,6 @@
+{
+  "name": "APITime — Time-tracking tool with JSON API.",
+  "description": "A precise time-tracking web tool providing accurate global clock data via a developer-friendly JSON API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
