@@ -1,7 +1,15 @@
-import React, { useState, useMemo } from 'react';
-import { Plus, X } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Search, X } from 'lucide-react';
 import { WORLD_CITIES, CityEntry } from '../lib/cities.ts';
 import { getTimeSnapshot, formatDeltaSeconds } from '../lib/timeEngine.ts';
+
+function normalizeSearch(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
 
 interface WorldClocksGridProps {
   now: Date;
@@ -26,7 +34,19 @@ export const WorldClocksGrid: React.FC<WorldClocksGridProps> = ({
   onAddCity,
   onRemoveCity,
 }) => {
-  const [selectedToAdd, setSelectedToAdd] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
   const pinnedCities = useMemo(() => {
     return pinnedSlugs
@@ -37,6 +57,38 @@ export const WorldClocksGrid: React.FC<WorldClocksGridProps> = ({
   const availableToAdd = useMemo(() => {
     return WORLD_CITIES.filter((c) => !pinnedSlugs.includes(c.slug));
   }, [pinnedSlugs]);
+
+  const filteredAvailable = useMemo(() => {
+    const norm = normalizeSearch(searchQuery);
+    const matched = availableToAdd.filter((city) => {
+      if (!norm) return true;
+      return (
+        normalizeSearch(city.name).includes(norm) ||
+        normalizeSearch(city.country).includes(norm) ||
+        normalizeSearch(city.timezone).includes(norm) ||
+        normalizeSearch(city.region).includes(norm) ||
+        (city.aliases?.some((a) => normalizeSearch(a).includes(norm)) ?? false)
+      );
+    });
+
+    if (norm) {
+      matched.sort((a, b) => {
+        const aName = normalizeSearch(a.name);
+        const bName = normalizeSearch(b.name);
+        const aExact = aName === norm ? 0 : aName.startsWith(norm) ? 1 : 2;
+        const bExact = bName === norm ? 0 : bName.startsWith(norm) ? 1 : 2;
+        return aExact - bExact;
+      });
+    }
+
+    return matched.slice(0, 12);
+  }, [availableToAdd, searchQuery]);
+
+  const handleSelectCityToAdd = (slug: string) => {
+    onAddCity(slug);
+    setSearchQuery('');
+    setDropdownOpen(false);
+  };
 
   return (
     <section aria-label="Horloges mondiales" className="space-y-4">
@@ -51,39 +103,84 @@ export const WorldClocksGrid: React.FC<WorldClocksGridProps> = ({
         </div>
 
         {availableToAdd.length > 0 && (
-          <div className="flex items-center gap-2">
+          <div ref={searchBoxRef} className="relative w-full sm:w-80">
             <label htmlFor="add-pinned-city" className="sr-only">
-              Ajouter une ville aux horloges mondiales
+              Rechercher une ville à ajouter aux horloges mondiales
             </label>
-            <select
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            />
+            <input
               id="add-pinned-city"
-              value={selectedToAdd}
+              type="text"
+              value={searchQuery}
+              onFocus={() => setDropdownOpen(true)}
               onChange={(e) => {
-                const slug = e.target.value;
-                if (slug) {
-                  onAddCity(slug);
-                  setSelectedToAdd('');
+                setSearchQuery(e.target.value);
+                setDropdownOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && filteredAvailable.length > 0) {
+                  e.preventDefault();
+                  handleSelectCityToAdd(filteredAvailable[0].slug);
+                } else if (e.key === 'Escape') {
+                  setDropdownOpen(false);
                 }
               }}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-            >
-              <option value="">Ajouter une ville…</option>
-              {availableToAdd.map((city) => (
-                <option key={city.slug} value={city.slug}>
-                  {city.name} ({city.country})
-                </option>
-              ))}
-            </select>
-            <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
-              <Plus className="h-4 w-4" />
-            </span>
+              placeholder="Ajouter une ville (ex: Londres, Montréal)…"
+              className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-400"
+            />
+
+            {dropdownOpen && (
+              <div
+                role="listbox"
+                aria-label="Villes disponibles à ajouter"
+                className="absolute left-0 right-0 z-20 mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+              >
+                {filteredAvailable.length === 0 ? (
+                  <div className="px-4 py-3 text-sm text-slate-500 dark:text-slate-400">
+                    Aucune ville trouvée pour « {searchQuery} ».
+                  </div>
+                ) : (
+                  filteredAvailable.map((city) => {
+                    const snap = getTimeSnapshot(city.timezone, now, city, false);
+                    return (
+                      <button
+                        key={city.slug}
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => handleSelectCityToAdd(city.slug)}
+                        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <div className="min-w-0 pr-4">
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            {city.name}
+                          </span>
+                          <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
+                            {city.country}
+                          </span>
+                          <div className="truncate font-mono text-xs text-slate-400 dark:text-slate-500">
+                            {city.timezone}
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs font-medium text-slate-600 tabular-nums shrink-0 dark:text-slate-300">
+                          UTC{snap.utcOffset}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {pinnedCities.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400">
-          Aucune ville épinglée. Utilisez le menu ci-dessus pour ajouter vos fuseaux favoris.
+          Aucune ville épinglée. Utilisez le champ de recherche ci-dessus pour ajouter vos fuseaux favoris.
         </div>
       ) : (
         <div

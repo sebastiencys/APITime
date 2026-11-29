@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { WORLD_CITIES } from './cities.ts';
 import {
   isValidIanaTimezone,
   resolveLocationQuery,
@@ -10,7 +11,20 @@ import {
   convertTimezone,
   computeSolarTimes,
   searchTimezones,
+  detectDeviceTimezone,
+  buildTimelineGrid,
 } from './timeEngine.ts';
+
+test('validates every city entry in WORLD_CITIES catalog', () => {
+  const seenSlugs = new Set<string>();
+  for (const city of WORLD_CITIES) {
+    assert.equal(isValidIanaTimezone(city.timezone), true, `Invalid timezone for ${city.name}: ${city.timezone}`);
+    assert.ok(city.lat >= -90 && city.lat <= 90, `Invalid lat for ${city.name}`);
+    assert.ok(city.lon >= -180 && city.lon <= 180, `Invalid lon for ${city.name}`);
+    assert.equal(seenSlugs.has(city.slug), false, `Duplicate slug: ${city.slug}`);
+    seenSlugs.add(city.slug);
+  }
+});
 
 test('validates IANA timezones accurately', () => {
   assert.equal(isValidIanaTimezone('Europe/Paris'), true);
@@ -18,6 +32,11 @@ test('validates IANA timezones accurately', () => {
   assert.equal(isValidIanaTimezone('UTC'), true);
   assert.equal(isValidIanaTimezone('Mars/Olympus_Mons'), false);
   assert.equal(isValidIanaTimezone(''), false);
+});
+
+test('detects a valid device IANA timezone with safe fallback', () => {
+  const detected = detectDeviceTimezone();
+  assert.equal(isValidIanaTimezone(detected), true);
 });
 
 test('resolves city names, aliases, and IANA strings', () => {
@@ -29,6 +48,12 @@ test('resolves city names, aliases, and IANA strings', () => {
   const nyc = resolveLocationQuery({ tz: 'nyc' });
   assert.ok(nyc);
   assert.equal(nyc.timezone, 'America/New_York');
+
+  const reunion = resolveLocationQuery({ tz: 'Indian/Reunion' });
+  assert.ok(reunion);
+  assert.equal(reunion.timezone, 'Indian/Reunion');
+  assert.equal(reunion.cityEntry?.name, 'Saint-Denis');
+  assert.equal(reunion.cityEntry?.country, 'La Réunion');
 
   const invalid = resolveLocationQuery({ tz: 'Invalid/Zone_XYZ' });
   assert.equal(invalid, null);
@@ -94,4 +119,48 @@ test('searches cities and IANA timezones cleanly', () => {
   const results = searchTimezones('tokyo');
   assert.ok(results.length >= 1);
   assert.equal(results[0].timezone, 'Asia/Tokyo');
+});
+
+test('builds 24h and 12h timeline grids with accurate day shifts and half-hour offsets', () => {
+  // 14:00 in Paris (UTC+01:00) = 13:00Z on 2026-12-01
+  const anchor = new Date('2026-12-01T13:00:00Z');
+  const grid24 = buildTimelineGrid(
+    'Europe/Paris',
+    [
+      { timezone: 'Europe/Paris', isReference: true },
+      { timezone: 'Asia/Tokyo' },
+      { timezone: 'Asia/Kolkata' },
+    ],
+    anchor,
+    24
+  );
+
+  assert.equal(grid24.windowHours, 24);
+  assert.equal(grid24.selectedIndex, 14);
+  assert.equal(grid24.rows.length, 3);
+  assert.equal(grid24.rows[0].cells.length, 24);
+
+  // At 14:00 Paris: Tokyo is 22:00 same day; at 16:00 Paris (index 16), Tokyo is 00:00 next day
+  assert.equal(grid24.rows[1].cells[14].hours, '22');
+  assert.equal(grid24.rows[1].cells[14].dayShift, 0);
+  assert.equal(grid24.rows[1].cells[16].hours, '00');
+  assert.equal(grid24.rows[1].cells[16].dayShift, 1);
+  assert.equal(grid24.rows[1].cells[16].isNewDay, true);
+
+  // Half-hour offset in India (+05:30 => +04:30 from Paris): 14:00 Paris = 18:30 Kolkata
+  assert.equal(grid24.rows[2].cells[14].hours, '18');
+  assert.equal(grid24.rows[2].cells[14].minutes, '30');
+
+  // 12h centered mode puts anchor at index 5
+  const grid12 = buildTimelineGrid(
+    'Europe/Paris',
+    [{ timezone: 'Europe/Paris', isReference: true }],
+    anchor,
+    12
+  );
+  assert.equal(grid12.windowHours, 12);
+  assert.equal(grid12.selectedIndex, 5);
+  assert.equal(grid12.rows[0].cells[5].hours, '14');
+  assert.equal(grid12.rows[0].cells[0].hours, '09');
+  assert.equal(grid12.rows[0].cells[11].hours, '20');
 });

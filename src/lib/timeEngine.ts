@@ -66,6 +66,34 @@ export interface ZoneSearchResult {
   isDst: boolean;
 }
 
+export interface TimelineCell {
+  instantIso: string;
+  date: string;
+  hours: string;
+  minutes: string;
+  dayShift: number;
+  isNewDay: boolean;
+  phase: 'day' | 'twilight' | 'night';
+}
+
+export interface TimelineRow {
+  id: string;
+  timezone: string;
+  label: string;
+  sublabel: string;
+  utcOffset: string;
+  deltaFormatted: string;
+  isReference: boolean;
+  cells: TimelineCell[];
+}
+
+export interface TimelineGrid {
+  windowHours: 12 | 24;
+  selectedIndex: number;
+  slotInstantsIso: string[];
+  rows: TimelineRow[];
+}
+
 const FRENCH_DAYS = [
   'dimanche',
   'lundi',
@@ -95,6 +123,18 @@ export function isValidIanaTimezone(tz: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function detectDeviceTimezone(fallback = 'Europe/Paris'): string {
+  try {
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (detected && isValidIanaTimezone(detected)) {
+      return new Intl.DateTimeFormat('en-US', { timeZone: detected }).resolvedOptions().timeZone;
+    }
+  } catch {
+    // Fallback if Intl timezone detection is unavailable
+  }
+  return fallback;
 }
 
 export function getSupportedIanaTimezones(): string[] {
@@ -566,6 +606,94 @@ export function convertTimezone(
     to: toSnap,
     offsetDeltaSeconds,
     offsetDeltaFormatted: formatDeltaSeconds(offsetDeltaSeconds),
+  };
+}
+
+export interface TimelineTargetInput {
+  id?: string;
+  timezone: string;
+  cityEntry?: CityEntry | null;
+  label?: string;
+  sublabel?: string;
+  isReference?: boolean;
+}
+
+export function buildTimelineGrid(
+  baseTimezone: string,
+  targets: TimelineTargetInput[],
+  anchorInstant: Date,
+  windowHours: 12 | 24 = 24
+): TimelineGrid {
+  const validBase = isValidIanaTimezone(baseTimezone) ? baseTimezone : 'UTC';
+  const anchorBaseSnap = getTimeSnapshot(validBase, anchorInstant, null, false);
+  const anchorBaseHour = Number(anchorBaseSnap.hours);
+  const anchorMs = anchorInstant.getTime();
+
+  const startOffsetHours = windowHours === 24 ? -anchorBaseHour : -5;
+  const selectedIndex = windowHours === 24 ? anchorBaseHour : 5;
+
+  const slotDates: Date[] = [];
+  const baseDatesAtSlot: string[] = [];
+  for (let i = 0; i < windowHours; i++) {
+    const slotDate = new Date(anchorMs + (startOffsetHours + i) * 3600000);
+    slotDates.push(slotDate);
+    baseDatesAtSlot.push(getTimeSnapshot(validBase, slotDate, null, false).date);
+  }
+
+  const slotInstantsIso = slotDates.map((d) => d.toISOString());
+
+  const rows: TimelineRow[] = targets
+    .filter((t) => isValidIanaTimezone(t.timezone))
+    .map((target) => {
+      const city =
+        target.cityEntry ??
+        WORLD_CITIES.find((c) => c.timezone.toLowerCase() === target.timezone.toLowerCase()) ??
+        null;
+      const anchorTargetSnap = getTimeSnapshot(target.timezone, anchorInstant, city, false);
+      const deltaSeconds = anchorTargetSnap.utcOffsetSeconds - anchorBaseSnap.utcOffsetSeconds;
+
+      let prevDate: string | null = null;
+      const cells: TimelineCell[] = slotDates.map((slotDate, idx) => {
+        const snap = getTimeSnapshot(target.timezone, slotDate, city, false);
+        const h = Number(snap.hours);
+        const phase: TimelineCell['phase'] =
+          h >= 7 && h <= 18 ? 'day' : h === 6 || (h >= 19 && h <= 21) ? 'twilight' : 'night';
+
+        let dayShift = 0;
+        if (snap.date > baseDatesAtSlot[idx]) dayShift = 1;
+        else if (snap.date < baseDatesAtSlot[idx]) dayShift = -1;
+
+        const isNewDay = prevDate !== null && snap.date !== prevDate;
+        prevDate = snap.date;
+
+        return {
+          instantIso: slotInstantsIso[idx],
+          date: snap.date,
+          hours: snap.hours,
+          minutes: snap.minutes,
+          dayShift,
+          isNewDay,
+          phase,
+        };
+      });
+
+      return {
+        id: target.id ?? city?.slug ?? anchorTargetSnap.timezone,
+        timezone: anchorTargetSnap.timezone,
+        label: target.label ?? city?.name ?? anchorTargetSnap.timezone,
+        sublabel: target.sublabel ?? `${anchorTargetSnap.timezone} · UTC${anchorTargetSnap.utcOffset}`,
+        utcOffset: anchorTargetSnap.utcOffset,
+        deltaFormatted: deltaSeconds === 0 ? 'Référence' : formatDeltaSeconds(deltaSeconds),
+        isReference: Boolean(target.isReference),
+        cells,
+      };
+    });
+
+  return {
+    windowHours,
+    selectedIndex,
+    slotInstantsIso,
+    rows,
   };
 }
 

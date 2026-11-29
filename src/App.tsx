@@ -3,6 +3,7 @@ import { TopBar, AppView } from './components/TopBar.tsx';
 import { ClockHero } from './components/ClockHero.tsx';
 import { WorldClocksGrid } from './components/WorldClocksGrid.tsx';
 import { TimezoneComparator } from './components/TimezoneComparator.tsx';
+import { CalendarView } from './components/CalendarView.tsx';
 import { ApiExplorer, ExplorerPreset, ApiEndpointId } from './components/ApiExplorer.tsx';
 import { ApiDocumentation } from './components/ApiDocumentation.tsx';
 import { DEFAULT_PINNED_SLUGS } from './lib/cities.ts';
@@ -10,6 +11,7 @@ import {
   getTimeSnapshot,
   findNextDstTransition,
   isValidIanaTimezone,
+  detectDeviceTimezone,
 } from './lib/timeEngine.ts';
 import { useServerClock } from './lib/useServerClock.ts';
 
@@ -26,14 +28,30 @@ function readStored<T>(key: string, fallback: T): T {
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('clock');
 
-  const [activeTimezone, setActiveTimezone] = useState<string>(() => {
-    const saved = readStored<string>('apitime:tz', 'Europe/Paris');
-    return isValidIanaTimezone(saved) ? saved : 'Europe/Paris';
+  const [deviceTimezone, setDeviceTimezone] = useState<string>(() =>
+    detectDeviceTimezone()
+  );
+
+  const [tzMode, setTzMode] = useState<'auto' | 'manual'>(() => {
+    const mode = readStored<string>('apitime:tz_mode', 'auto');
+    return mode === 'manual' ? 'manual' : 'auto';
   });
+
+  const [manualTimezone, setManualTimezone] = useState<string>(() => {
+    const saved = readStored<string>('apitime:tz', '');
+    return isValidIanaTimezone(saved) ? saved : detectDeviceTimezone();
+  });
+
+  const activeTimezone = tzMode === 'manual' ? manualTimezone : deviceTimezone;
 
   const [pinnedSlugs, setPinnedSlugs] = useState<string[]>(() => {
     const saved = readStored<string[]>('apitime:pinned:v2', DEFAULT_PINNED_SLUGS);
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_PINNED_SLUGS;
+  });
+
+  const [comparatorTargets, setComparatorTargets] = useState<string[]>(() => {
+    const saved = readStored<string[]>('apitime:comparator_targets', DEFAULT_PINNED_SLUGS);
+    return Array.isArray(saved) ? saved : DEFAULT_PINNED_SLUGS;
   });
 
   const [use24h, setUse24h] = useState<boolean>(() =>
@@ -48,6 +66,20 @@ export default function App() {
 
   const { now, sync, calibrate } = useServerClock();
 
+  // Re-detect OS/device timezone when window regains focus or visibility
+  useEffect(() => {
+    const syncDeviceTz = () => {
+      const latest = detectDeviceTimezone();
+      setDeviceTimezone((prev) => (prev === latest ? prev : latest));
+    };
+    window.addEventListener('focus', syncDeviceTz);
+    document.addEventListener('visibilitychange', syncDeviceTz);
+    return () => {
+      window.removeEventListener('focus', syncDeviceTz);
+      document.removeEventListener('visibilitychange', syncDeviceTz);
+    };
+  }, []);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
     try {
@@ -59,11 +91,14 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('apitime:tz', JSON.stringify(activeTimezone));
+      window.localStorage.setItem('apitime:tz_mode', JSON.stringify(tzMode));
+      if (tzMode === 'manual') {
+        window.localStorage.setItem('apitime:tz', JSON.stringify(manualTimezone));
+      }
     } catch {
       // ignore
     }
-  }, [activeTimezone]);
+  }, [tzMode, manualTimezone]);
 
   useEffect(() => {
     try {
@@ -72,6 +107,17 @@ export default function App() {
       // ignore
     }
   }, [pinnedSlugs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'apitime:comparator_targets',
+        JSON.stringify(comparatorTargets)
+      );
+    } catch {
+      // ignore
+    }
+  }, [comparatorTargets]);
 
   useEffect(() => {
     try {
@@ -101,12 +147,36 @@ export default function App() {
     [baseSnapshot, nextDstTransition]
   );
 
+  const handleSelectTimezone = (tz: string) => {
+    const currentDevice = detectDeviceTimezone();
+    setDeviceTimezone(currentDevice);
+    if (tz === currentDevice) {
+      setTzMode('auto');
+    } else {
+      setManualTimezone(tz);
+      setTzMode('manual');
+    }
+  };
+
+  const handleUseDeviceTimezone = () => {
+    setDeviceTimezone(detectDeviceTimezone());
+    setTzMode('auto');
+  };
+
   const handleAddCity = (slug: string) => {
     setPinnedSlugs((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
   };
 
   const handleRemoveCity = (slug: string) => {
     setPinnedSlugs((prev) => prev.filter((s) => s !== slug));
+  };
+
+  const handleAddComparatorTarget = (targetId: string) => {
+    setComparatorTargets((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+  };
+
+  const handleRemoveComparatorTarget = (targetId: string) => {
+    setComparatorTargets((prev) => prev.filter((id) => id !== targetId));
   };
 
   const openExplorerWithZone = (tz: string) => {
@@ -137,9 +207,22 @@ export default function App() {
     setActiveView('explorer');
   };
 
+  const openExplorerPreset = (preset: Omit<ExplorerPreset, 'nonce'>) => {
+    setExplorerPreset({
+      ...preset,
+      nonce: Date.now(),
+    });
+    setActiveView('explorer');
+  };
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-[#0B0E17] dark:text-slate-100">
-      <TopBar activeView={activeView} onNavigate={setActiveView} />
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-slate-50 text-slate-900 dark:bg-[#0B0E17] dark:text-slate-100">
+      <TopBar
+        activeView={activeView}
+        isDark={isDark}
+        onToggleDark={() => setIsDark((v) => !v)}
+        onNavigate={setActiveView}
+      />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
         {activeView === 'clock' && (
@@ -149,11 +232,12 @@ export default function App() {
               now={now}
               sync={sync}
               use24h={use24h}
-              isDark={isDark}
+              isAutoTimezone={tzMode === 'auto'}
+              deviceTimezone={deviceTimezone}
               onToggle24h={() => setUse24h((v) => !v)}
-              onToggleDark={() => setIsDark((v) => !v)}
               onCalibrate={calibrate}
-              onSelectTimezone={setActiveTimezone}
+              onSelectTimezone={handleSelectTimezone}
+              onUseDeviceTimezone={handleUseDeviceTimezone}
               onOpenApiForZone={openExplorerWithZone}
             />
 
@@ -164,7 +248,7 @@ export default function App() {
               activeDate={mainSnapshot.date}
               pinnedSlugs={pinnedSlugs}
               use24h={use24h}
-              onSelectTimezone={setActiveTimezone}
+              onSelectTimezone={handleSelectTimezone}
               onAddCity={handleAddCity}
               onRemoveCity={handleRemoveCity}
             />
@@ -173,9 +257,19 @@ export default function App() {
 
         {activeView === 'compare' && (
           <TimezoneComparator
-            pinnedSlugs={pinnedSlugs}
+            targetIds={comparatorTargets}
             defaultBaseTimezone={activeTimezone}
+            onAddTarget={handleAddComparatorTarget}
+            onRemoveTarget={handleRemoveComparatorTarget}
             onOpenApiConvert={openExplorerWithConvert}
+          />
+        )}
+
+        {activeView === 'calendar' && (
+          <CalendarView
+            now={now}
+            activeTimezone={activeTimezone}
+            onOpenApiPreset={openExplorerPreset}
           />
         )}
 
@@ -191,7 +285,7 @@ export default function App() {
           <div>
             apitime · Données horaires officielles IANA · Éphémérides solaires NOAA
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             <button
               type="button"
               onClick={() => setActiveView('clock')}
@@ -205,6 +299,13 @@ export default function App() {
               className="hover:text-slate-900 dark:hover:text-slate-200"
             >
               Comparateur
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('calendar')}
+              className="hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              Calendrier
             </button>
             <button
               type="button"

@@ -1,6 +1,8 @@
 import React from 'react';
+import { ApiEndpointId } from './ApiExplorer.tsx';
 
 interface EndpointDoc {
+  id: ApiEndpointId;
   method: 'GET' | 'POST';
   path: string;
   summary: string;
@@ -10,6 +12,7 @@ interface EndpointDoc {
 
 const ENDPOINT_DOCS: EndpointDoc[] = [
   {
+    id: 'time',
     method: 'GET',
     path: '/api/v1/time',
     summary: 'Retourne l’heure exacte, le décalage UTC, l’état DST, la prochaine transition et les éphémérides solaires.',
@@ -17,6 +20,7 @@ const ENDPOINT_DOCS: EndpointDoc[] = [
     example: '/api/v1/time?tz=Europe/Paris',
   },
   {
+    id: 'convert',
     method: 'GET',
     path: '/api/v1/convert',
     summary: 'Convertit une date/heure locale d’un fuseau source vers un fuseau cible avec écart net.',
@@ -24,6 +28,39 @@ const ENDPOINT_DOCS: EndpointDoc[] = [
     example: '/api/v1/convert?from=Europe/Paris&to=America/New_York&dt=2026-12-01T14:30:00',
   },
   {
+    id: 'calendar',
+    method: 'GET',
+    path: '/api/v1/calendar',
+    summary: 'Fournit les informations calendaires complètes : semaine ISO, jour de l’année, trimestre, année bissextile et événements du jour.',
+    params: 'date (AAAA-MM-JJ optionnel, défaut : aujourd’hui) · tz (fuseau IANA ou ville optionnel)',
+    example: '/api/v1/calendar?date=2026-11-29&tz=Europe/Paris',
+  },
+  {
+    id: 'calendar_diff',
+    method: 'GET',
+    path: '/api/v1/calendar/diff',
+    summary: 'Calcule le délai exact entre une date source et une date cible (jours, semaines, décomposition ans/mois/jours, jours ouvrés FR).',
+    params: 'from (requis, AAAA-MM-JJ) · to (requis, AAAA-MM-JJ) · inclusive (true|false optionnel)',
+    example: '/api/v1/calendar/diff?from=2026-11-29&to=2026-12-25',
+  },
+  {
+    id: 'calendar_add',
+    method: 'GET',
+    path: '/api/v1/calendar/add',
+    summary: 'Calcule une date d’échéance en ajoutant ou retranchant des jours, semaines, mois, années ou jours ouvrés français.',
+    params: 'date (AAAA-MM-JJ optionnel) · days · businessDays · weeks · months · years (entiers signés)',
+    example: '/api/v1/calendar/add?date=2026-11-29&businessDays=10',
+  },
+  {
+    id: 'calendar_holidays',
+    method: 'GET',
+    path: '/api/v1/calendar/holidays',
+    summary: 'Liste les 11 jours fériés officiels français (Code du travail), les changements d’heure UE et les équinoxes/solstices d’une année.',
+    params: 'year (entier 1900–2100 optionnel, défaut : année en cours)',
+    example: '/api/v1/calendar/holidays?year=2026',
+  },
+  {
+    id: 'zones',
     method: 'GET',
     path: '/api/v1/zones',
     summary: 'Recherche et liste les villes référencées ainsi que l’ensemble des fuseaux horaires IANA supportés.',
@@ -31,6 +68,7 @@ const ENDPOINT_DOCS: EndpointDoc[] = [
     example: '/api/v1/zones?q=tokyo&limit=10',
   },
   {
+    id: 'batch',
     method: 'POST',
     path: '/api/v1/batch',
     summary: 'Interroge jusqu’à 50 fuseaux horaires simultanément en une seule requête JSON pour vos workflows.',
@@ -38,6 +76,7 @@ const ENDPOINT_DOCS: EndpointDoc[] = [
     example: '/api/v1/batch',
   },
   {
+    id: 'sync',
     method: 'GET',
     path: '/api/v1/sync',
     summary: 'Renvoie l’horodatage serveur UTC haute précision en millisecondes et l’en-tête X-Server-Time.',
@@ -47,7 +86,7 @@ const ENDPOINT_DOCS: EndpointDoc[] = [
 ];
 
 interface ApiDocumentationProps {
-  onTryEndpoint: (endpointId: 'time' | 'convert' | 'zones' | 'batch' | 'sync') => void;
+  onTryEndpoint: (endpointId: ApiEndpointId) => void;
 }
 
 export const ApiDocumentation: React.FC<ApiDocumentationProps> = ({ onTryEndpoint }) => {
@@ -99,7 +138,6 @@ export const ApiDocumentation: React.FC<ApiDocumentationProps> = ({ onTryEndpoin
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {ENDPOINT_DOCS.map((doc) => {
-                const epId = doc.path.split('/').pop() as 'time' | 'convert' | 'zones' | 'batch' | 'sync';
                 return (
                   <tr key={doc.path} className="align-top">
                     <td className="px-5 py-4 whitespace-nowrap">
@@ -126,7 +164,7 @@ export const ApiDocumentation: React.FC<ApiDocumentationProps> = ({ onTryEndpoin
                     <td className="px-5 py-4 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => onTryEndpoint(epId)}
+                        onClick={() => onTryEndpoint(doc.id)}
                         className="text-xs font-semibold text-blue-600 hover:underline dark:text-sky-400"
                       >
                         Tester
@@ -143,19 +181,20 @@ export const ApiDocumentation: React.FC<ApiDocumentationProps> = ({ onTryEndpoin
       {/* Automation Example Block */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900/70">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Exemple d’automatisation (script shell &amp; JSON)
+          Exemples d’automatisation (script shell &amp; JSON)
         </h2>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Vérifier si les bureaux de New York sont en heure d’été ou récupérer l’heure ISO exacte dans un pipeline CI/CD :
+          Récupérer la semaine ISO, le numéro de jour dans l’année, les jours ouvrés entre deux dates ou calculer une échéance :
         </p>
         <pre className="mt-4 overflow-x-auto rounded-lg bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
-{`# Récupérer l'heure ISO et le statut DST pour New York
-curl -s "${origin}/api/v1/time?tz=America/New_York" | jq '{timezone, datetimeIso, utcOffset, isDst}'
+{`# Numéro de semaine, jour de l'année et événements du jour
+curl -s "${origin}/api/v1/calendar?tz=Europe/Paris" | jq '{date, isoWeek, dayOfYear, events}'
 
-# Requête batch multi-fuseaux pour un rapport automatisé
-curl -s -X POST "${origin}/api/v1/batch" \\
-  -H "Content-Type: application/json" \\
-  -d '{"zones": ["Europe/Paris", "America/New_York", "Asia/Tokyo"]}'`}
+# Délai en jours calendaires et jours ouvrés français entre deux dates
+curl -s "${origin}/api/v1/calendar/diff?from=2026-11-29&to=2026-12-25" | jq '{totalDays, frenchBusinessDays, breakdown}'
+
+# Calculer une date d'échéance à +10 jours ouvrés (hors week-ends et jours fériés FR)
+curl -s "${origin}/api/v1/calendar/add?date=2026-11-29&businessDays=10" | jq '{resultDate, calendar: .calendar.formattedDate}'`}
         </pre>
       </div>
     </section>

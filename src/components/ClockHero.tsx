@@ -4,12 +4,11 @@ import {
   RefreshCw,
   Copy,
   Check,
-  Sun,
-  Moon,
   ArrowUpRight,
   Sunrise,
   Clock,
   Globe,
+  LocateFixed,
 } from 'lucide-react';
 import {
   TimeSnapshot,
@@ -23,11 +22,12 @@ interface ClockHeroProps {
   now: Date;
   sync: SyncMetrics;
   use24h: boolean;
-  isDark: boolean;
+  isAutoTimezone: boolean;
+  deviceTimezone: string;
   onToggle24h: () => void;
-  onToggleDark: () => void;
   onCalibrate: () => void;
   onSelectTimezone: (tz: string) => void;
+  onUseDeviceTimezone: () => void;
   onOpenApiForZone: (tz: string) => void;
 }
 
@@ -36,11 +36,12 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
   now,
   sync,
   use24h,
-  isDark,
+  isAutoTimezone,
+  deviceTimezone,
   onToggle24h,
-  onToggleDark,
   onCalibrate,
   onSelectTimezone,
+  onUseDeviceTimezone,
   onOpenApiForZone,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -253,25 +254,6 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
             <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${sync.syncing ? 'animate-spin' : ''}`} />
             Synchroniser
           </button>
-
-          <button
-            type="button"
-            onClick={onToggleDark}
-            aria-label={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            {isDark ? (
-              <>
-                <Sun aria-hidden="true" className="h-3.5 w-3.5" />
-                Clair
-              </>
-            ) : (
-              <>
-                <Moon aria-hidden="true" className="h-3.5 w-3.5" />
-                Sombre
-              </>
-            )}
-          </button>
         </div>
       </div>
 
@@ -288,8 +270,25 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
               {calibrationSummary}
             </p>
           </div>
-          <div className="font-mono text-sm font-medium text-slate-600 dark:text-slate-300">
-            {snapshot.timezone}
+          <div className="flex flex-col items-start gap-1.5 sm:items-end">
+            <div className="font-mono text-sm font-medium text-slate-600 dark:text-slate-300">
+              {snapshot.timezone}
+              {isAutoTimezone && (
+                <span className="font-sans text-xs font-normal text-slate-400 dark:text-slate-500">
+                  {' '}· Fuseau de l’appareil
+                </span>
+              )}
+            </div>
+            {!isAutoTimezone && (
+              <button
+                type="button"
+                onClick={onUseDeviceTimezone}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:underline dark:text-sky-400"
+              >
+                <LocateFixed aria-hidden="true" className="h-3.5 w-3.5" />
+                Revenir au fuseau local ({deviceTimezone})
+              </button>
+            )}
           </div>
         </div>
 

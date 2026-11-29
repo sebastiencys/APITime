@@ -12,6 +12,15 @@ import {
   searchTimezones,
   parseDateInTimezone,
 } from './src/lib/timeEngine.ts';
+import {
+  getCalendarInfo,
+  computeDateDiff,
+  addToCalendarDate,
+  getYearEvents,
+  computeEasterSunday,
+  formatIsoDate,
+  isLeapYear,
+} from './src/lib/calendarEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -229,6 +238,183 @@ async function createApp() {
       utcIso: instant.toISOString(),
       count: results.length,
       results,
+    });
+  });
+
+  // 7. Calendar info for today or any given date (ISO week, day of year, events)
+  app.get('/api/v1/calendar', (req: Request, res: Response) => {
+    const dateParam = typeof req.query.date === 'string' ? req.query.date.trim() : undefined;
+    const tzParam = typeof req.query.tz === 'string' ? req.query.tz.trim() : undefined;
+
+    if ((dateParam && dateParam.length > 32) || (tzParam && tzParam.length > 80)) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETER',
+        message: 'Paramètre date ou tz trop long.',
+      });
+      return;
+    }
+
+    let resolvedTz = 'UTC';
+    if (tzParam) {
+      const resolved = resolveLocationQuery({ tz: tzParam });
+      if (!resolved) {
+        res.status(400).json({
+          error: 'INVALID_TIMEZONE',
+          message: `Fuseau horaire ou ville introuvable : "${tzParam}".`,
+        });
+        return;
+      }
+      resolvedTz = resolved.timezone;
+    }
+
+    const info = getCalendarInfo(dateParam, resolvedTz, new Date());
+    if (!info) {
+      res.status(400).json({
+        error: 'INVALID_DATE',
+        message: 'Le paramètre "date" doit être au format AAAA-MM-JJ entre 1900 et 2100 (ex: 2026-11-29).',
+      });
+      return;
+    }
+
+    res.json({
+      ...info,
+      meta: {
+        requestedAtUtc: new Date().toISOString(),
+        source: 'gregorian-iso8601',
+      },
+    });
+  });
+
+  // 8. Compute delay & business days between a source date and a target date
+  app.get('/api/v1/calendar/diff', (req: Request, res: Response) => {
+    const fromParam = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+    const toParam = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+    const inclusiveParam = typeof req.query.inclusive === 'string' ? req.query.inclusive.trim().toLowerCase() : '';
+
+    if (!fromParam || !toParam) {
+      res.status(400).json({
+        error: 'MISSING_PARAMETERS',
+        message: 'Les paramètres "from" et "to" (format AAAA-MM-JJ) sont requis.',
+      });
+      return;
+    }
+
+    if (fromParam.length > 32 || toParam.length > 32) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETER',
+        message: 'Format de date invalide.',
+      });
+      return;
+    }
+
+    const inclusive = inclusiveParam === 'true' || inclusiveParam === '1';
+    const diff = computeDateDiff(fromParam, toParam, inclusive);
+    if (!diff) {
+      res.status(400).json({
+        error: 'INVALID_DATE',
+        message: 'Les dates "from" et "to" doivent être des dates valides au format AAAA-MM-JJ (1900–2100).',
+      });
+      return;
+    }
+
+    res.json({
+      ...diff,
+      meta: {
+        requestedAtUtc: new Date().toISOString(),
+        businessDaysRule: 'france-l3133-1',
+      },
+    });
+  });
+
+  // 9. Add/subtract days, weeks, months, years, or French business days to a date
+  app.get('/api/v1/calendar/add', (req: Request, res: Response) => {
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const baseDate = rawDate || getCalendarInfo(undefined, 'UTC', new Date())!.date;
+
+    if (baseDate.length > 32) {
+      res.status(400).json({
+        error: 'INVALID_DATE',
+        message: 'Paramètre "date" invalide.',
+      });
+      return;
+    }
+
+    const parseIntParam = (val: unknown): { ok: boolean; value: number } => {
+      if (val === undefined || val === null || val === '') return { ok: true, value: 0 };
+      if (typeof val !== 'string' || !/^-?\d{1,5}$/.test(val.trim())) {
+        return { ok: false, value: 0 };
+      }
+      return { ok: true, value: Number(val.trim()) };
+    };
+
+    const years = parseIntParam(req.query.years);
+    const months = parseIntParam(req.query.months);
+    const weeks = parseIntParam(req.query.weeks);
+    const days = parseIntParam(req.query.days);
+    const businessDays = parseIntParam(req.query.businessDays);
+
+    if (!years.ok || !months.ok || !weeks.ok || !days.ok || !businessDays.ok) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETER',
+        message: 'Les paramètres years, months, weeks, days et businessDays doivent être des entiers.',
+      });
+      return;
+    }
+
+    const result = addToCalendarDate(baseDate, {
+      years: years.value,
+      months: months.value,
+      weeks: weeks.value,
+      days: days.value,
+      businessDays: businessDays.value,
+    });
+
+    if (!result) {
+      res.status(400).json({
+        error: 'CALCULATION_FAILED',
+        message: 'Date source invalide (AAAA-MM-JJ entre 1900 et 2100) ou décalage hors limites.',
+      });
+      return;
+    }
+
+    res.json({
+      ...result,
+      meta: {
+        requestedAtUtc: new Date().toISOString(),
+        businessDaysRule: 'france-l3133-1',
+      },
+    });
+  });
+
+  // 10. List official French holidays, DST changes & astronomical seasons for a given year
+  app.get('/api/v1/calendar/holidays', (req: Request, res: Response) => {
+    const rawYear = typeof req.query.year === 'string' ? req.query.year.trim() : '';
+    const year = rawYear ? Number(rawYear) : new Date().getUTCFullYear();
+
+    if (!Number.isInteger(year) || year < 1900 || year > 2100) {
+      res.status(400).json({
+        error: 'INVALID_YEAR',
+        message: 'Le paramètre "year" doit être un entier compris entre 1900 et 2100.',
+      });
+      return;
+    }
+
+    const events = getYearEvents(year);
+    const holidays = events.filter((ev) => ev.isPublicHoliday);
+    const easter = computeEasterSunday(year);
+
+    res.json({
+      year,
+      isLeapYear: isLeapYear(year),
+      easterSunday: formatIsoDate(easter.year, easter.month, easter.day),
+      publicHolidaysCount: holidays.length,
+      holidays,
+      events,
+      meta: {
+        requestedAtUtc: new Date().toISOString(),
+        country: 'FR',
+        rule: 'Code du travail L3133-1',
+      },
     });
   });
 

@@ -1,7 +1,18 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Play, Copy, Check } from 'lucide-react';
 
-export type ApiEndpointId = 'time' | 'convert' | 'zones' | 'batch' | 'sync';
+export type ApiEndpointId =
+  | 'time'
+  | 'convert'
+  | 'calendar'
+  | 'calendar_diff'
+  | 'calendar_add'
+  | 'calendar_holidays'
+  | 'zones'
+  | 'batch'
+  | 'sync';
+
+export type CalendarAddUnit = 'days' | 'businessDays' | 'weeks' | 'months' | 'years';
 
 export interface ExplorerPreset {
   endpoint: ApiEndpointId;
@@ -9,6 +20,11 @@ export interface ExplorerPreset {
   from?: string;
   to?: string;
   dt?: string;
+  date?: string;
+  inclusive?: boolean;
+  addUnit?: CalendarAddUnit;
+  addAmount?: string;
+  year?: string;
   nonce: number;
 }
 
@@ -37,6 +53,18 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
   const [zonesLimit, setZonesLimit] = useState('10');
   const [batchText, setBatchText] = useState('Europe/Paris, America/New_York, Asia/Tokyo, Europe/London');
 
+  const [calDateInput, setCalDateInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [diffFromInput, setDiffFromInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [diffToInput, setDiffToInput] = useState(() => {
+    const year = new Date().getUTCFullYear();
+    return `${year}-12-25`;
+  });
+  const [diffInclusive, setDiffInclusive] = useState(false);
+  const [addDateInput, setAddDateInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [addUnit, setAddUnit] = useState<CalendarAddUnit>('businessDays');
+  const [addAmount, setAddAmount] = useState('10');
+  const [holidaysYearInput, setHolidaysYearInput] = useState(() => String(new Date().getUTCFullYear()));
+
   const [codeLang, setCodeLang] = useState<CodeLang>('curl');
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<ApiResponseState | null>(null);
@@ -54,6 +82,14 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         q: string;
         limit: string;
         batch: string;
+        calDate: string;
+        diffFrom: string;
+        diffTo: string;
+        diffInclusive: boolean;
+        addDate: string;
+        addUnit: CalendarAddUnit;
+        addAmount: string;
+        holidaysYear: string;
       }
     ): { method: 'GET' | 'POST'; path: string; body?: string } => {
       if (ep === 'time') {
@@ -69,6 +105,33 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         });
         if (opts.dt.trim()) params.set('dt', opts.dt.trim());
         return { method: 'GET', path: `/api/v1/convert?${params.toString()}` };
+      }
+      if (ep === 'calendar') {
+        const params = new URLSearchParams();
+        if (opts.calDate.trim()) params.set('date', opts.calDate.trim());
+        if (opts.tz.trim()) params.set('tz', opts.tz.trim());
+        const qs = params.toString();
+        return { method: 'GET', path: qs ? `/api/v1/calendar?${qs}` : '/api/v1/calendar' };
+      }
+      if (ep === 'calendar_diff') {
+        const params = new URLSearchParams({
+          from: opts.diffFrom.trim(),
+          to: opts.diffTo.trim(),
+        });
+        if (opts.diffInclusive) params.set('inclusive', 'true');
+        return { method: 'GET', path: `/api/v1/calendar/diff?${params.toString()}` };
+      }
+      if (ep === 'calendar_add') {
+        const params = new URLSearchParams();
+        if (opts.addDate.trim()) params.set('date', opts.addDate.trim());
+        params.set(opts.addUnit, opts.addAmount.trim() || '0');
+        return { method: 'GET', path: `/api/v1/calendar/add?${params.toString()}` };
+      }
+      if (ep === 'calendar_holidays') {
+        const params = new URLSearchParams();
+        if (opts.holidaysYear.trim()) params.set('year', opts.holidaysYear.trim());
+        const qs = params.toString();
+        return { method: 'GET', path: qs ? `/api/v1/calendar/holidays?${qs}` : '/api/v1/calendar/holidays' };
       }
       if (ep === 'zones') {
         const params = new URLSearchParams();
@@ -150,10 +213,33 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
     const nextFrom = preset.from ?? fromInput;
     const nextTo = preset.to ?? toInput;
     const nextDt = preset.dt ?? dtInput;
+    const nextCalDate = preset.date ?? calDateInput;
+    const nextDiffFrom = preset.from ?? diffFromInput;
+    const nextDiffTo = preset.to ?? diffToInput;
+    const nextDiffInclusive = preset.inclusive ?? diffInclusive;
+    const nextAddDate = preset.date ?? addDateInput;
+    const nextAddUnit = preset.addUnit ?? addUnit;
+    const nextAddAmount = preset.addAmount ?? addAmount;
+    const nextHolidaysYear = preset.year ?? holidaysYearInput;
+
     if (preset.tz !== undefined) setTzInput(preset.tz);
-    if (preset.from !== undefined) setFromInput(preset.from);
-    if (preset.to !== undefined) setToInput(preset.to);
+    if (preset.from !== undefined) {
+      setFromInput(preset.from);
+      setDiffFromInput(preset.from);
+    }
+    if (preset.to !== undefined) {
+      setToInput(preset.to);
+      setDiffToInput(preset.to);
+    }
     if (preset.dt !== undefined) setDtInput(preset.dt);
+    if (preset.date !== undefined) {
+      setCalDateInput(preset.date);
+      setAddDateInput(preset.date);
+    }
+    if (preset.inclusive !== undefined) setDiffInclusive(preset.inclusive);
+    if (preset.addUnit !== undefined) setAddUnit(preset.addUnit);
+    if (preset.addAmount !== undefined) setAddAmount(preset.addAmount);
+    if (preset.year !== undefined) setHolidaysYearInput(preset.year);
 
     const spec = buildRequestSpec(preset.endpoint, {
       tz: nextTz,
@@ -164,6 +250,14 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
       q: zonesQuery,
       limit: zonesLimit,
       batch: batchText,
+      calDate: nextCalDate,
+      diffFrom: nextDiffFrom,
+      diffTo: nextDiffTo,
+      diffInclusive: nextDiffInclusive,
+      addDate: nextAddDate,
+      addUnit: nextAddUnit,
+      addAmount: nextAddAmount,
+      holidaysYear: nextHolidaysYear,
     });
     executeSpec(spec);
   }, [preset]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -180,6 +274,14 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         q: 'paris',
         limit: '10',
         batch: 'Europe/Paris, America/New_York, Asia/Tokyo, Europe/London',
+        calDate: calDateInput,
+        diffFrom: diffFromInput,
+        diffTo: diffToInput,
+        diffInclusive: false,
+        addDate: addDateInput,
+        addUnit: 'businessDays',
+        addAmount: '10',
+        holidaysYear: holidaysYearInput,
       });
       executeSpec(spec);
     }
@@ -196,8 +298,35 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         q: zonesQuery,
         limit: zonesLimit,
         batch: batchText,
+        calDate: calDateInput,
+        diffFrom: diffFromInput,
+        diffTo: diffToInput,
+        diffInclusive,
+        addDate: addDateInput,
+        addUnit,
+        addAmount,
+        holidaysYear: holidaysYearInput,
       }),
-    [endpoint, tzInput, atInput, fromInput, toInput, dtInput, zonesQuery, zonesLimit, batchText, buildRequestSpec]
+    [
+      endpoint,
+      tzInput,
+      atInput,
+      fromInput,
+      toInput,
+      dtInput,
+      zonesQuery,
+      zonesLimit,
+      batchText,
+      calDateInput,
+      diffFromInput,
+      diffToInput,
+      diffInclusive,
+      addDateInput,
+      addUnit,
+      addAmount,
+      holidaysYearInput,
+      buildRequestSpec,
+    ]
   );
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://votre-domaine';
@@ -214,12 +343,12 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
       if (currentSpec.method === 'POST') {
         return `const res = await fetch("${fullUrl}", {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify(${currentSpec.body?.replace(/\n\s*/g, ' ')})\n});\nconst data = await res.json();\nconsole.log(data);`;
       }
-      return `const res = await fetch("${fullUrl}");\nconst data = await res.json();\nconsole.log(data.datetimeIso, data.utcOffset);`;
+      return `const res = await fetch("${fullUrl}");\nconst data = await res.json();\nconsole.log(data);`;
     }
     if (currentSpec.method === 'POST') {
       return `import requests\n\nr = requests.post("${fullUrl}", json=${currentSpec.body?.replace(/\n\s*/g, ' ')})\nprint(r.json())`;
     }
-    return `import requests\n\nr = requests.get("${fullUrl}")\ndata = r.json()\nprint(data["datetimeIso"], data["utcOffset"])`;
+    return `import requests\n\nr = requests.get("${fullUrl}")\nprint(r.json())`;
   }, [codeLang, currentSpec, fullUrl]);
 
   const copyText = async (key: string, text: string) => {
@@ -240,6 +369,10 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
   const ENDPOINTS: { id: ApiEndpointId; method: string; label: string }[] = [
     { id: 'time', method: 'GET', label: '/api/v1/time' },
     { id: 'convert', method: 'GET', label: '/api/v1/convert' },
+    { id: 'calendar', method: 'GET', label: '/api/v1/calendar' },
+    { id: 'calendar_diff', method: 'GET', label: '/api/v1/calendar/diff' },
+    { id: 'calendar_add', method: 'GET', label: '/api/v1/calendar/add' },
+    { id: 'calendar_holidays', method: 'GET', label: '/api/v1/calendar/holidays' },
     { id: 'zones', method: 'GET', label: '/api/v1/zones' },
     { id: 'batch', method: 'POST', label: '/api/v1/batch' },
     { id: 'sync', method: 'GET', label: '/api/v1/sync' },
@@ -281,6 +414,14 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
                   q: zonesQuery,
                   limit: zonesLimit,
                   batch: batchText,
+                  calDate: calDateInput,
+                  diffFrom: diffFromInput,
+                  diffTo: diffToInput,
+                  diffInclusive,
+                  addDate: addDateInput,
+                  addUnit,
+                  addAmount,
+                  holidaysYear: holidaysYearInput,
                 });
                 executeSpec(nextSpec);
               }}
@@ -467,6 +608,165 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
                     value={batchText}
                     onChange={(e) => setBatchText(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            )}
+
+            {endpoint === 'calendar' && (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="api-cal-date"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Date (<code className="font-mono">date</code>, AAAA-MM-JJ, défaut : aujourd’hui)
+                  </label>
+                  <input
+                    id="api-cal-date"
+                    type="date"
+                    value={calDateInput}
+                    onChange={(e) => setCalDateInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="api-cal-tz"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Fuseau horaire (<code className="font-mono">tz</code>, optionnel)
+                  </label>
+                  <input
+                    id="api-cal-tz"
+                    type="text"
+                    value={tzInput}
+                    onChange={(e) => setTzInput(e.target.value)}
+                    placeholder="Europe/Paris"
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            )}
+
+            {endpoint === 'calendar_diff' && (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="api-diff-from"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Date source (<code className="font-mono">from</code>)
+                  </label>
+                  <input
+                    id="api-diff-from"
+                    type="date"
+                    value={diffFromInput}
+                    onChange={(e) => setDiffFromInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="api-diff-to"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Date cible (<code className="font-mono">to</code>)
+                  </label>
+                  <input
+                    id="api-diff-to"
+                    type="date"
+                    value={diffToInput}
+                    onChange={(e) => setDiffToInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={diffInclusive}
+                    onChange={(e) => setDiffInclusive(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  Inclure le jour de fin (<code className="font-mono">inclusive=true</code>)
+                </label>
+              </div>
+            )}
+
+            {endpoint === 'calendar_add' && (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="api-add-date"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Date de départ (<code className="font-mono">date</code>)
+                  </label>
+                  <input
+                    id="api-add-date"
+                    type="date"
+                    value={addDateInput}
+                    onChange={(e) => setAddDateInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="api-add-unit"
+                      className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Unité
+                    </label>
+                    <select
+                      id="api-add-unit"
+                      value={addUnit}
+                      onChange={(e) => setAddUnit(e.target.value as CalendarAddUnit)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <option value="businessDays">businessDays</option>
+                      <option value="days">days</option>
+                      <option value="weeks">weeks</option>
+                      <option value="months">months</option>
+                      <option value="years">years</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="api-add-amount"
+                      className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Décalage (+ / -)
+                    </label>
+                    <input
+                      id="api-add-amount"
+                      type="number"
+                      value={addAmount}
+                      onChange={(e) => setAddAmount(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {endpoint === 'calendar_holidays' && (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="api-holidays-year"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Année (<code className="font-mono">year</code>, 1900–2100)
+                  </label>
+                  <input
+                    id="api-holidays-year"
+                    type="number"
+                    min={1900}
+                    max={2100}
+                    value={holidaysYearInput}
+                    onChange={(e) => setHolidaysYearInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
               </div>
