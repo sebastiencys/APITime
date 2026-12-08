@@ -609,6 +609,140 @@ export function convertTimezone(
   };
 }
 
+export type InstantUnitOption = 'auto' | 'seconds' | 'millis';
+export type DetectedInstantFormat =
+  | 'now'
+  | 'unix_seconds'
+  | 'unix_millis'
+  | 'iso8601'
+  | 'local_datetime'
+  | 'rfc2822';
+
+export interface InstantConversionResult {
+  input: {
+    raw: string;
+    detectedFormat: DetectedInstantFormat;
+    unitRequested: InstantUnitOption;
+  };
+  timezone: string;
+  city: string | null;
+  utcOffset: string;
+  unixSeconds: number;
+  unixMillis: number;
+  utcIso: string;
+  utcIsoCompact: string;
+  iso8601: string;
+  rfc2822: string;
+  sqlUtc: string;
+  sqlLocal: string;
+  localDate: string;
+  localTime: string;
+  dayOfWeekName: string;
+  dayOfYear: number;
+  weekNumber: number;
+  relativeSeconds: number;
+  relativeFormatted: string;
+}
+
+function formatRelativeSecondsFr(deltaSec: number): string {
+  const abs = Math.abs(deltaSec);
+  if (abs === 0) return 'À l’instant';
+  const days = Math.floor(abs / 86400);
+  const hours = Math.floor((abs % 86400) / 3600);
+  const mins = Math.floor((abs % 3600) / 60);
+  const secs = abs % 60;
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} j`);
+  if (hours > 0) parts.push(`${hours} h`);
+  if (mins > 0 && parts.length < 2) parts.push(`${mins} min`);
+  if (secs > 0 && parts.length < 2 && days === 0) parts.push(`${secs} s`);
+  const span = parts.join(' ') || `${abs} s`;
+  return deltaSec > 0 ? `Dans ${span}` : `Il y a ${span}`;
+}
+
+export function convertInstantFormat(
+  rawValue?: string,
+  options?: { tz?: string; unit?: InstantUnitOption },
+  fallbackNow: Date = new Date()
+): InstantConversionResult | null {
+  const tzInput = options?.tz?.trim() || 'UTC';
+  const resolved = resolveLocationQuery({ tz: tzInput });
+  if (!resolved) return null;
+
+  const unitRequested: InstantUnitOption = options?.unit ?? 'auto';
+  const trimmed = (rawValue ?? '').trim();
+
+  let instant: Date | null = null;
+  let detectedFormat: DetectedInstantFormat = 'now';
+
+  if (!trimmed || trimmed.toLowerCase() === 'now' || trimmed.toLowerCase() === 'maintenant') {
+    instant = new Date(fallbackNow.getTime());
+    detectedFormat = 'now';
+  } else if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return null;
+    const isMillis =
+      unitRequested === 'millis' ||
+      (unitRequested === 'auto' && Math.abs(num) >= 1e11);
+    const ms = isMillis ? Math.round(num) : Math.round(num * 1000);
+    const candidate = new Date(ms);
+    if (Number.isNaN(candidate.getTime())) return null;
+    instant = candidate;
+    detectedFormat = isMillis ? 'unix_millis' : 'unix_seconds';
+  } else if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)?(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    const normalized = trimmed.includes(' ') ? trimmed.replace(' ', 'T') : trimmed;
+    const candidate = new Date(normalized);
+    if (Number.isNaN(candidate.getTime())) return null;
+    instant = candidate;
+    detectedFormat = 'iso8601';
+  } else if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?$/.test(trimmed)) {
+    const candidate = parseDateInTimezone(trimmed, resolved.timezone);
+    if (!candidate) return null;
+    instant = candidate;
+    detectedFormat = 'local_datetime';
+  } else if (/[a-zA-Z]{3}/.test(trimmed)) {
+    const parsedMs = Date.parse(trimmed);
+    if (Number.isNaN(parsedMs)) return null;
+    instant = new Date(parsedMs);
+    detectedFormat = 'rfc2822';
+  } else {
+    return null;
+  }
+
+  const ms = instant.getTime();
+  const utcSnap = getTimeSnapshot('UTC', instant, null, false);
+  const localSnap = getTimeSnapshot(resolved.timezone, instant, resolved.cityEntry, false);
+  const fracPart = localSnap.milliseconds !== '000' ? `.${localSnap.milliseconds}` : '';
+  const relativeSeconds = Math.round((ms - fallbackNow.getTime()) / 1000);
+
+  return {
+    input: {
+      raw: trimmed || 'now',
+      detectedFormat,
+      unitRequested,
+    },
+    timezone: localSnap.timezone,
+    city: localSnap.city,
+    utcOffset: localSnap.utcOffset,
+    unixSeconds: Math.floor(ms / 1000),
+    unixMillis: ms,
+    utcIso: instant.toISOString(),
+    utcIsoCompact: `${utcSnap.date}T${utcSnap.time}Z`,
+    iso8601: `${localSnap.date}T${localSnap.time}${fracPart}${localSnap.utcOffset}`,
+    rfc2822: instant.toUTCString(),
+    sqlUtc: `${utcSnap.date} ${utcSnap.time}`,
+    sqlLocal: `${localSnap.date} ${localSnap.time}`,
+    localDate: localSnap.date,
+    localTime: localSnap.time,
+    dayOfWeekName: localSnap.dayOfWeekName,
+    dayOfYear: localSnap.dayOfYear,
+    weekNumber: localSnap.weekNumber,
+    relativeSeconds,
+    relativeFormatted: formatRelativeSecondsFr(relativeSeconds),
+  };
+}
+
 export interface TimelineTargetInput {
   id?: string;
   timezone: string;
@@ -759,4 +893,101 @@ export function searchTimezones(
   }
 
   return results;
+}
+
+export interface MeetingSlotZoneTime {
+  query: string;
+  timezone: string;
+  city: string | null;
+  localDate: string;
+  localTime: string;
+  utcOffset: string;
+  inOfficeHours: boolean;
+}
+
+export interface MeetingSlot {
+  utcIso: string;
+  allInOfficeHours: boolean;
+  inOfficeCount: number;
+  zones: MeetingSlotZoneTime[];
+}
+
+export interface CommonMeetingWindowsResult {
+  date: string;
+  referenceTimezone: string;
+  workHours: { startHour: number; endHour: number };
+  zonesCount: number;
+  matchingSlotsCount: number;
+  matchingSlots: MeetingSlot[];
+  allSlots: MeetingSlot[];
+}
+
+export function findCommonMeetingWindows(
+  zoneQueries: string[],
+  dateStr?: string,
+  workStartHour = 9,
+  workEndHour = 18,
+  now: Date = new Date()
+): CommonMeetingWindowsResult | null {
+  const resolvedList = zoneQueries
+    .map((q) => {
+      const clean = q.trim();
+      if (!clean) return null;
+      const res = resolveLocationQuery({ tz: clean });
+      return res ? { query: clean, ...res } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  if (resolvedList.length === 0) return null;
+
+  const startH = Math.max(0, Math.min(23, Math.trunc(workStartHour)));
+  const endH = Math.max(startH + 1, Math.min(24, Math.trunc(workEndHour)));
+  const refTz = resolvedList[0].timezone;
+  const targetDate =
+    dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())
+      ? dateStr.trim()
+      : getTimeSnapshot(refTz, now, null, false).date;
+
+  const midnightInstant = parseDateInTimezone(`${targetDate}T00:00:00`, refTz);
+  if (!midnightInstant) return null;
+
+  const allSlots: MeetingSlot[] = [];
+  for (let h = 0; h < 24; h++) {
+    const slotInstant = new Date(midnightInstant.getTime() + h * 3600_000);
+    let inOfficeCount = 0;
+    const zones: MeetingSlotZoneTime[] = resolvedList.map((item) => {
+      const snap = getTimeSnapshot(item.timezone, slotInstant, item.cityEntry, false);
+      const localHour = Number(snap.hours);
+      const inOffice = localHour >= startH && localHour < endH;
+      if (inOffice) inOfficeCount += 1;
+      return {
+        query: item.query,
+        timezone: snap.timezone,
+        city: snap.city,
+        localDate: snap.date,
+        localTime: `${snap.hours}:${snap.minutes}`,
+        utcOffset: snap.utcOffset,
+        inOfficeHours: inOffice,
+      };
+    });
+
+    allSlots.push({
+      utcIso: slotInstant.toISOString(),
+      allInOfficeHours: inOfficeCount === resolvedList.length,
+      inOfficeCount,
+      zones,
+    });
+  }
+
+  const matchingSlots = allSlots.filter((s) => s.allInOfficeHours);
+
+  return {
+    date: targetDate,
+    referenceTimezone: refTz,
+    workHours: { startHour: startH, endHour: endH },
+    zonesCount: resolvedList.length,
+    matchingSlotsCount: matchingSlots.length,
+    matchingSlots,
+    allSlots,
+  };
 }

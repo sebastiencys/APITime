@@ -12,18 +12,30 @@ import {
   TimelineTargetInput,
 } from '../lib/timeEngine.ts';
 import { TimelineGridView } from './TimelineGridView.tsx';
+import { TimezoneAutocomplete } from './TimezoneAutocomplete.tsx';
 
 interface TimezoneComparatorProps {
   targetIds: string[];
   defaultBaseTimezone: string;
+  use24h: boolean;
   onAddTarget: (targetId: string) => void;
   onRemoveTarget: (targetId: string) => void;
   onOpenApiConvert: (from: string, to: string, dt: string) => void;
 }
 
+function formatHourMinute(hoursStr: string, minutesStr: string, use24h: boolean, secondsStr?: string): string {
+  const secPart = secondsStr !== undefined ? `:${secondsStr}` : '';
+  if (use24h) return `${hoursStr}:${minutesStr}${secPart}`;
+  const raw = Number(hoursStr);
+  const h12 = raw % 12 === 0 ? 12 : raw % 12;
+  const suffix = raw >= 12 ? 'PM' : 'AM';
+  return `${String(h12).padStart(2, '0')}:${minutesStr}${secPart} ${suffix}`;
+}
+
 export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
   targetIds,
   defaultBaseTimezone,
+  use24h,
   onAddTarget,
   onRemoveTarget,
   onOpenApiConvert,
@@ -38,18 +50,24 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
   // Direct API Converter state
   const [fromTz, setFromTz] = useState<string>('Europe/Paris');
   const [toTz, setToTz] = useState<string>('America/New_York');
+  const [dtSide, setDtSide] = useState<'source' | 'target'>('source');
   const [dtInput, setDtInput] = useState<string>(() => {
     const d = new Date();
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}T14:30:00`;
   });
-  const [apiResult, setApiResult] = useState<ConversionResult | null>(null);
+  const [apiResult, setApiResult] = useState<{
+    data: ConversionResult;
+    side: 'source' | 'target';
+  } | null>(null);
   const [apiLoading, setApiLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
   const [comparatorWindow, setComparatorWindow] = useState<12 | 24>(24);
   const [converterWindow, setConverterWindow] = useState<12 | 24>(12);
   const [targetQuery, setTargetQuery] = useState('');
   const [targetDropdownOpen, setTargetDropdownOpen] = useState(false);
+  const [targetActiveIndex, setTargetActiveIndex] = useState(0);
   const targetSearchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -62,18 +80,23 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const sliderTimeFormatted = useMemo(() => {
+  const sliderTime24h = useMemo(() => {
     const hh = String(Math.floor(minutesOfDay / 60)).padStart(2, '0');
     const mm = String(minutesOfDay % 60).padStart(2, '0');
     return `${hh}:${mm}`;
   }, [minutesOfDay]);
 
+  const sliderTimeFormatted = useMemo(() => {
+    const [hh, mm] = sliderTime24h.split(':');
+    return formatHourMinute(hh, mm, use24h);
+  }, [sliderTime24h, use24h]);
+
   const simulatedInstant = useMemo(() => {
     return (
-      parseDateInTimezone(`${selectedDate}T${sliderTimeFormatted}:00`, baseTimezone) ??
+      parseDateInTimezone(`${selectedDate}T${sliderTime24h}:00`, baseTimezone) ??
       new Date()
     );
-  }, [selectedDate, sliderTimeFormatted, baseTimezone]);
+  }, [selectedDate, sliderTime24h, baseTimezone]);
 
   const baseSnapshot = useMemo(
     () => getTimeSnapshot(baseTimezone, simulatedInstant, null, false),
@@ -118,6 +141,10 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
       })
       .slice(0, 12);
   }, [targetQuery, simulatedInstant, targetIds]);
+
+  useEffect(() => {
+    setTargetActiveIndex(0);
+  }, [availableTargetResults]);
 
   const comparedRows = useMemo(() => {
     return resolvedTargets.map((target) => {
@@ -172,7 +199,8 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
     const toResolved = resolveLocationQuery({ tz: toTz });
     if (!fromResolved || !toResolved) return null;
 
-    const instant = parseDateInTimezone(dtInput, fromResolved.timezone);
+    const anchorTz = dtSide === 'source' ? fromResolved.timezone : toResolved.timezone;
+    const instant = parseDateInTimezone(dtInput, anchorTz);
     if (!instant) return null;
 
     const targets: TimelineTargetInput[] = [
@@ -180,7 +208,7 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
         timezone: fromResolved.timezone,
         cityEntry: fromResolved.cityEntry,
         label: fromResolved.cityEntry?.name ?? fromResolved.timezone,
-        isReference: true,
+        isReference: dtSide === 'source',
       },
     ];
     if (toResolved.timezone.toLowerCase() !== fromResolved.timezone.toLowerCase()) {
@@ -188,26 +216,29 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
         timezone: toResolved.timezone,
         cityEntry: toResolved.cityEntry,
         label: toResolved.cityEntry?.name ?? toResolved.timezone,
-        isReference: false,
+        isReference: dtSide === 'target',
       });
     }
 
     return buildTimelineGrid(fromResolved.timezone, targets, instant, converterWindow);
-  }, [fromTz, toTz, dtInput, converterWindow]);
+  }, [fromTz, toTz, dtInput, dtSide, converterWindow]);
+
+  const effectiveApiFrom = dtSide === 'source' ? fromTz : toTz;
+  const effectiveApiTo = dtSide === 'source' ? toTz : fromTz;
 
   const runApiConversion = async (e: React.FormEvent) => {
     e.preventDefault();
     setApiLoading(true);
     setApiError(null);
     try {
-      const url = `/api/v1/convert?from=${encodeURIComponent(fromTz)}&to=${encodeURIComponent(toTz)}&dt=${encodeURIComponent(dtInput)}`;
+      const url = `/api/v1/converttz?from=${encodeURIComponent(effectiveApiFrom)}&to=${encodeURIComponent(effectiveApiTo)}&dt=${encodeURIComponent(dtInput)}`;
       const res = await fetch(url);
       const data = await res.json();
       if (!res.ok) {
         setApiError(data.message || 'Erreur lors de la conversion');
         setApiResult(null);
       } else {
-        setApiResult(data as ConversionResult);
+        setApiResult({ data: data as ConversionResult, side: dtSide });
       }
     } catch {
       setApiError('Impossible de joindre l’API de conversion.');
@@ -216,7 +247,7 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
     }
   };
 
-  const convertUrlPath = `/api/v1/convert?from=${encodeURIComponent(fromTz)}&to=${encodeURIComponent(toTz)}&dt=${encodeURIComponent(dtInput)}`;
+  const convertUrlPath = `/api/v1/converttz?from=${encodeURIComponent(effectiveApiFrom)}&to=${encodeURIComponent(effectiveApiTo)}&dt=${encodeURIComponent(dtInput)}`;
 
   return (
     <div className="space-y-8">
@@ -225,7 +256,7 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
         <div className="flex flex-col gap-4 border-b border-slate-100 pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-slate-800">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-              Comparateur de fuseaux horaires
+              Fuseaux horaires &amp; Conversion
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               Faites glisser le curseur horaire pour planifier une réunion ou visualiser les décalages sur 24 heures.
@@ -244,18 +275,14 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
             >
               Fuseau de référence
             </label>
-            <select
-              id="comparator-base-tz"
-              value={baseTimezone}
-              onChange={(e) => setBaseTimezone(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            >
-              {WORLD_CITIES.map((city) => (
-                <option key={city.slug} value={city.timezone}>
-                  {city.name} ({city.timezone})
-                </option>
-              ))}
-            </select>
+            <div className="mt-1.5">
+              <TimezoneAutocomplete
+                id="comparator-base-tz"
+                value={baseTimezone}
+                onChange={setBaseTimezone}
+                now={simulatedInstant}
+              />
+            </div>
           </div>
 
           <div>
@@ -307,7 +334,7 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
 
           <div ref={targetSearchRef} className="relative w-full sm:w-80">
             <label htmlFor="add-comparator-target" className="sr-only">
-              Ajouter un fuseau horaire cible au comparateur
+              Ajouter un fuseau horaire cible aux fuseaux comparés
             </label>
             <Search
               aria-hidden="true"
@@ -323,12 +350,25 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
                 setTargetDropdownOpen(true);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && availableTargetResults.length > 0) {
+                if (!targetDropdownOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                  setTargetDropdownOpen(true);
+                  return;
+                }
+                if (e.key === 'ArrowDown' && availableTargetResults.length > 0) {
                   e.preventDefault();
-                  const first = availableTargetResults[0];
-                  onAddTarget(first.slug ?? first.timezone);
+                  setTargetActiveIndex((prev) => (prev + 1) % availableTargetResults.length);
+                } else if (e.key === 'ArrowUp' && availableTargetResults.length > 0) {
+                  e.preventDefault();
+                  setTargetActiveIndex(
+                    (prev) => (prev - 1 + availableTargetResults.length) % availableTargetResults.length
+                  );
+                } else if (e.key === 'Enter' && availableTargetResults.length > 0) {
+                  e.preventDefault();
+                  const chosen = availableTargetResults[targetActiveIndex] ?? availableTargetResults[0];
+                  onAddTarget(chosen.slug ?? chosen.timezone);
                   setTargetQuery('');
                   setTargetDropdownOpen(false);
+                  setTargetActiveIndex(0);
                 } else if (e.key === 'Escape') {
                   setTargetDropdownOpen(false);
                 }
@@ -348,37 +388,46 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
                     Aucun fuseau trouvé pour « {targetQuery} ».
                   </div>
                 ) : (
-                  availableTargetResults.map((item) => (
-                    <button
-                      key={`${item.timezone}-${item.slug ?? 'iana'}`}
-                      type="button"
-                      role="option"
-                      aria-selected={false}
-                      onClick={() => {
-                        onAddTarget(item.slug ?? item.timezone);
-                        setTargetQuery('');
-                        setTargetDropdownOpen(false);
-                      }}
-                      className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      <div className="min-w-0 pr-4">
-                        <span className="font-medium text-slate-900 dark:text-slate-100">
-                          {item.city ?? item.timezone}
-                        </span>
-                        {item.country && (
-                          <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
-                            {item.country}
+                  availableTargetResults.map((item, idx) => {
+                    const isHighlighted = idx === targetActiveIndex;
+                    return (
+                      <button
+                        key={`${item.timezone}-${item.slug ?? 'iana'}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isHighlighted}
+                        onMouseEnter={() => setTargetActiveIndex(idx)}
+                        onClick={() => {
+                          onAddTarget(item.slug ?? item.timezone);
+                          setTargetQuery('');
+                          setTargetDropdownOpen(false);
+                          setTargetActiveIndex(0);
+                        }}
+                        className={`flex w-full items-center justify-between px-4 py-2.5 text-left text-sm transition-colors ${
+                          isHighlighted
+                            ? 'bg-blue-50 dark:bg-sky-950/60'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0 pr-4">
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            {item.city ?? item.timezone}
                           </span>
-                        )}
-                        <div className="truncate font-mono text-xs text-slate-400 dark:text-slate-500">
-                          {item.timezone}
+                          {item.country && (
+                            <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
+                              {item.country}
+                            </span>
+                          )}
+                          <div className="truncate font-mono text-xs text-slate-400 dark:text-slate-500">
+                            {item.timezone}
+                          </div>
                         </div>
-                      </div>
-                      <span className="font-mono text-xs font-medium text-slate-600 tabular-nums shrink-0 dark:text-slate-300">
-                        UTC{item.utcOffset}
-                      </span>
-                    </button>
-                  ))
+                        <span className="font-mono text-xs font-medium text-slate-600 tabular-nums shrink-0 dark:text-slate-300">
+                          UTC{item.utcOffset}
+                        </span>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             )}
@@ -392,6 +441,7 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
             subtitle="Cliquez sur n’importe quel créneau pour aligner tous les fuseaux horaires."
             grid={comparatorTimeline}
             windowHours={comparatorWindow}
+            use24h={use24h}
             onChangeWindow={setComparatorWindow}
             onRemoveRow={onRemoveTarget}
             onSelectInstant={(instantIso) => {
@@ -412,11 +462,11 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-3 pr-4">Ville &amp; fuseau</th>
-                  <th className="px-4 py-3">Heure locale</th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3 text-right">Décalage</th>
-                  <th className="pl-2 py-3 text-right">
+                  <th className="py-3 pr-2 sm:pr-4">Ville &amp; fuseau</th>
+                  <th className="px-2 py-3 sm:px-4">Heure locale</th>
+                  <th className="hidden px-4 py-3 sm:table-cell">Date</th>
+                  <th className="px-2 py-3 text-right sm:px-4">Décalage</th>
+                  <th className="pl-1 py-3 text-right sm:pl-2">
                     <span className="sr-only">Actions</span>
                   </th>
                 </tr>
@@ -427,34 +477,39 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
                     key={target.id}
                     className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                   >
-                    <td className="py-3.5 pr-4">
+                    <td className="py-3.5 pr-2 sm:pr-4">
                       <div className="font-semibold text-slate-900 dark:text-slate-100">
                         {target.label}
                         {target.country && (
-                          <span className="ml-2 text-xs font-normal text-slate-400 dark:text-slate-500">
+                          <span className="ml-1.5 hidden text-xs font-normal text-slate-400 sm:inline dark:text-slate-500">
                             {target.country}
                           </span>
                         )}
                       </div>
-                      <div className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                      <div className="font-mono text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
                         {snap.timezone} · UTC{snap.utcOffset}
                       </div>
                     </td>
-                    <td className="px-4 py-3.5 font-mono text-lg font-bold text-slate-950 tabular-nums dark:text-white">
-                      {snap.hours}:{snap.minutes}
+                    <td className="px-2 py-3.5 sm:px-4">
+                      <div className="font-mono text-base font-bold text-slate-950 tabular-nums sm:text-lg dark:text-white">
+                        {formatHourMinute(snap.hours, snap.minutes, use24h)}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums sm:hidden dark:text-slate-400">
+                        {snap.date} · {dayLabel}
+                      </div>
                     </td>
-                    <td className="px-4 py-3.5 text-xs text-slate-600 tabular-nums dark:text-slate-300">
+                    <td className="hidden px-4 py-3.5 text-xs text-slate-600 tabular-nums sm:table-cell dark:text-slate-300">
                       <div>{snap.date}</div>
                       <div className="text-slate-400">{dayLabel}</div>
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono text-xs font-medium text-slate-700 tabular-nums dark:text-slate-300">
+                    <td className="px-2 py-3.5 text-right font-mono text-xs font-medium text-slate-700 tabular-nums sm:px-4 dark:text-slate-300">
                       {delta === '0h' ? 'Référence' : delta}
                     </td>
-                    <td className="pl-2 py-3.5 text-right">
+                    <td className="pl-1 py-3.5 text-right sm:pl-2">
                       <button
                         type="button"
                         onClick={() => onRemoveTarget(target.id)}
-                        aria-label={`Retirer ${target.label} du comparateur`}
+                        aria-label={`Retirer ${target.label} des fuseaux horaires`}
                         className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                       >
                         <X aria-hidden="true" className="h-4 w-4" />
@@ -468,68 +523,100 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
         )}
       </section>
 
-      {/* Section 2: Exact API Conversion Form (/api/v1/convert) */}
+      {/* Section 2: Exact API Conversion Form (/api/v1/converttz) */}
       <section className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900/70">
         <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
           Conversion exacte via l’API
         </h2>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Convertissez une date précise entre deux fuseaux horaires en interrogeant directement <code className="font-mono text-xs">GET /api/v1/convert</code>.
+          Convertissez une date précise entre deux fuseaux horaires en interrogeant directement <code className="font-mono text-xs">GET /api/v1/converttz</code>.
         </p>
 
-        <form onSubmit={runApiConversion} className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-4">
-          <div>
-            <label
-              htmlFor="convert-from"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-            >
-              Fuseau source (from)
-            </label>
-            <select
-              id="convert-from"
-              value={fromTz}
-              onChange={(e) => setFromTz(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            >
-              {WORLD_CITIES.map((city) => (
-                <option key={`from-${city.slug}`} value={city.timezone}>
-                  {city.name} ({city.timezone})
-                </option>
-              ))}
-            </select>
+        <form
+          onSubmit={runApiConversion}
+          className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-[1fr_1fr_1.3fr_auto] md:items-end"
+        >
+          <div className="flex flex-col">
+            <div className="flex min-h-7 items-center">
+              <label
+                htmlFor="convert-from"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+              >
+                Fuseau source (from)
+              </label>
+            </div>
+            <div className="mt-1.5">
+              <TimezoneAutocomplete
+                id="convert-from"
+                value={fromTz}
+                onChange={setFromTz}
+              />
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="convert-to"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-            >
-              Fuseau cible (to)
-            </label>
-            <select
-              id="convert-to"
-              value={toTz}
-              onChange={(e) => setToTz(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            >
-              {WORLD_CITIES.map((city) => (
-                <option key={`to-${city.slug}`} value={city.timezone}>
-                  {city.name} ({city.timezone})
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-col">
+            <div className="flex min-h-7 items-center">
+              <label
+                htmlFor="convert-to"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+              >
+                Fuseau cible (to)
+              </label>
+            </div>
+            <div className="mt-1.5">
+              <TimezoneAutocomplete
+                id="convert-to"
+                value={toTz}
+                onChange={setToTz}
+              />
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="convert-dt"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-            >
-              Date &amp; heure source (ISO)
-            </label>
+          <div className="flex flex-col">
+            <div className="flex min-h-7 items-center justify-between gap-2">
+              <label
+                htmlFor="convert-dt"
+                className="whitespace-nowrap text-xs font-medium text-slate-600 dark:text-slate-400"
+              >
+                Date &amp; heure (ISO)
+              </label>
+              <div
+                role="group"
+                aria-label="Choisir si la date saisie est source ou cible"
+                className="inline-flex shrink-0 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-medium dark:border-slate-700 dark:bg-slate-800"
+              >
+                <button
+                  type="button"
+                  data-testid="convert-side-source"
+                  aria-pressed={dtSide === 'source'}
+                  onClick={() => setDtSide('source')}
+                  className={`rounded px-2 py-0.5 transition-colors ${
+                    dtSide === 'source'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Source
+                </button>
+                <button
+                  type="button"
+                  data-testid="convert-side-target"
+                  aria-pressed={dtSide === 'target'}
+                  onClick={() => setDtSide('target')}
+                  className={`rounded px-2 py-0.5 transition-colors ${
+                    dtSide === 'target'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Cible
+                </button>
+              </div>
+            </div>
             <input
               id="convert-dt"
               type="text"
+              aria-label={`Date et heure ${dtSide === 'source' ? 'source' : 'cible'} (ISO)`}
               value={dtInput}
               onChange={(e) => setDtInput(e.target.value)}
               placeholder="2026-12-01T14:30:00"
@@ -537,11 +624,11 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
             />
           </div>
 
-          <div className="flex items-end gap-2">
+          <div className="flex items-end">
             <button
               type="submit"
               disabled={apiLoading}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-transparent bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 md:w-auto dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
             >
               <ArrowRightLeft aria-hidden="true" className="h-4 w-4" />
               {apiLoading ? 'Conversion…' : 'Convertir'}
@@ -558,74 +645,109 @@ export const TimezoneComparator: React.FC<TimezoneComparatorProps> = ({
           </div>
         )}
 
-        {apiResult && (
-          <div className="mt-6 grid grid-cols-1 gap-4 border-t border-slate-100 pt-5 sm:grid-cols-3 dark:border-slate-800">
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Source</div>
-              <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                {apiResult.from.date} {apiResult.from.time}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {apiResult.from.timezone} · UTC{apiResult.from.utcOffset}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Cible convertie</div>
-              <div className="mt-1 font-mono text-xl font-bold text-blue-600 tabular-nums dark:text-sky-400">
-                {apiResult.to.date} {apiResult.to.time}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {apiResult.to.timezone} · UTC{apiResult.to.utcOffset}
-              </div>
-            </div>
-
-            <div className="flex flex-col justify-between gap-2">
+        {apiResult && (() => {
+          const sourceSnap =
+            apiResult.side === 'source' ? apiResult.data.from : apiResult.data.to;
+          const targetSnap =
+            apiResult.side === 'source' ? apiResult.data.to : apiResult.data.from;
+          const deltaFormatted = formatDeltaSeconds(
+            targetSnap.utcOffsetSeconds - sourceSnap.utcOffsetSeconds
+          );
+          return (
+            <div className="mt-6 grid grid-cols-1 gap-4 border-t border-slate-100 pt-5 sm:grid-cols-3 dark:border-slate-800">
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Écart net</div>
-                <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                  {apiResult.offsetDeltaFormatted}
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Source · {apiResult.side === 'source' ? 'heure saisie' : 'heure calculée'}
+                </div>
+                <div
+                  data-testid="convert-result-source"
+                  className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                    apiResult.side === 'target'
+                      ? 'text-blue-600 dark:text-sky-400'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {sourceSnap.date}{' '}
+                  {formatHourMinute(sourceSnap.hours, sourceSnap.minutes, use24h, sourceSnap.seconds)}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {sourceSnap.timezone} · UTC{sourceSnap.utcOffset}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(`${window.location.origin}${convertUrlPath}`);
-                      setCopiedUrl(true);
-                      window.setTimeout(() => setCopiedUrl(false), 1800);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+
+              <div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Cible · {apiResult.side === 'target' ? 'heure saisie' : 'heure calculée'}
+                </div>
+                <div
+                  data-testid="convert-result-target"
+                  className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                    apiResult.side === 'source'
+                      ? 'text-blue-600 dark:text-sky-400'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
                 >
-                  {copiedUrl ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedUrl ? 'Copié' : 'Copier l’URL'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenApiConvert(fromTz, toTz, dtInput)}
-                  className="text-xs font-medium text-blue-600 hover:underline dark:text-sky-400"
-                >
-                  Voir dans l’explorateur
-                </button>
+                  {targetSnap.date}{' '}
+                  {formatHourMinute(targetSnap.hours, targetSnap.minutes, use24h, targetSnap.seconds)}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {targetSnap.timezone} · UTC{targetSnap.utcOffset}
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Écart net</div>
+                  <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                    {deltaFormatted}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(`${window.location.origin}${convertUrlPath}`);
+                        setCopiedUrl(true);
+                        window.setTimeout(() => setCopiedUrl(false), 1800);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    {copiedUrl ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedUrl ? 'Copié' : 'Copier l’URL'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenApiConvert(effectiveApiFrom, effectiveApiTo, dtInput)}
+                    className="text-xs font-medium text-blue-600 hover:underline dark:text-sky-400"
+                  >
+                    Voir dans l’explorateur
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {converterTimeline && (
           <div className="mt-6 border-t border-slate-100 pt-6 dark:border-slate-800">
             <TimelineGridView
               title="Timeline de conversion Source → Cible"
-              subtitle="Visualisez la correspondance heure par heure et cliquez sur un créneau pour mettre à jour l’heure source."
+              subtitle={`Visualisez la correspondance heure par heure et cliquez sur un créneau pour mettre à jour l’heure ${dtSide === 'source' ? 'source' : 'cible'}.`}
               grid={converterTimeline}
               windowHours={converterWindow}
+              use24h={use24h}
               onChangeWindow={setConverterWindow}
               onSelectInstant={(instantIso) => {
-                const snap = getTimeSnapshot(fromTz, new Date(instantIso), null, false);
+                const snap = getTimeSnapshot(
+                  dtSide === 'source' ? fromTz : toTz,
+                  new Date(instantIso),
+                  null,
+                  false
+                );
                 setDtInput(`${snap.date}T${snap.hours}:${snap.minutes}:00`);
               }}
             />

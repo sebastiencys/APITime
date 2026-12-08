@@ -7,6 +7,7 @@ interface TimelineGridViewProps {
   subtitle?: string;
   grid: TimelineGrid;
   windowHours: 12 | 24;
+  use24h?: boolean;
   onChangeWindow: (hours: 12 | 24) => void;
   onSelectInstant: (instantIso: string) => void;
   onRemoveRow?: (rowId: string) => void;
@@ -43,6 +44,7 @@ export const TimelineGridView: React.FC<TimelineGridViewProps> = ({
   subtitle,
   grid,
   windowHours,
+  use24h = true,
   onChangeWindow,
   onSelectInstant,
   onRemoveRow,
@@ -161,7 +163,7 @@ export const TimelineGridView: React.FC<TimelineGridViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onRemoveRow(row.id)}
-                      aria-label={`Retirer ${row.label} du comparateur`}
+                      aria-label={`Retirer ${row.label} des fuseaux horaires`}
                       className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                     >
                       <X aria-hidden="true" className="h-3.5 w-3.5" />
@@ -179,11 +181,18 @@ export const TimelineGridView: React.FC<TimelineGridViewProps> = ({
                   {row.cells.map((cell, colIdx) => {
                     const isSelected = colIdx === grid.selectedIndex;
                     const hasNonZeroMinutes = cell.minutes !== '00';
-                    const timeText = is12h
-                      ? `${cell.hours}:${cell.minutes}`
-                      : hasNonZeroMinutes
+                    const rawHour = Number(cell.hours);
+                    const hour12 = rawHour % 12 === 0 ? 12 : rawHour % 12;
+                    const meridiem = rawHour >= 12 ? 'p' : 'a';
+                    const timeText = use24h
+                      ? is12h || hasNonZeroMinutes
                         ? `${cell.hours}:${cell.minutes}`
-                        : cell.hours;
+                        : cell.hours
+                      : is12h
+                        ? `${hour12}:${cell.minutes}${meridiem}`
+                        : hasNonZeroMinutes
+                          ? `${hour12}:${cell.minutes}${meridiem}`
+                          : `${hour12}${meridiem}`;
 
                     let phaseClass =
                       'bg-white text-slate-950 hover:bg-slate-100 dark:bg-slate-800/80 dark:text-slate-50 dark:hover:bg-slate-700';

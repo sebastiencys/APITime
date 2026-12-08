@@ -9,8 +9,11 @@ import {
   resolveLocationQuery,
   getTimeSnapshot,
   convertTimezone,
+  convertInstantFormat,
+  InstantUnitOption,
   searchTimezones,
   parseDateInTimezone,
+  findCommonMeetingWindows,
 } from './src/lib/timeEngine.ts';
 import {
   getCalendarInfo,
@@ -20,6 +23,9 @@ import {
   computeEasterSunday,
   formatIsoDate,
   isLeapYear,
+  parseHolidayCountry,
+  buildIcsEvent,
+  HOLIDAY_COUNTRY_LABELS,
 } from './src/lib/calendarEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -128,7 +134,7 @@ async function createApp() {
   });
 
   // 4. Convert a date/time between two timezones
-  app.get('/api/v1/convert', (req: Request, res: Response) => {
+  app.get('/api/v1/converttz', (req: Request, res: Response) => {
     const fromParam = typeof req.query.from === 'string' ? req.query.from.trim() : '';
     const toParam = typeof req.query.to === 'string' ? req.query.to.trim() : '';
     const dtParam = typeof req.query.dt === 'string' ? req.query.dt.trim() : undefined;
@@ -163,6 +169,67 @@ async function createApp() {
       meta: {
         requestedAtUtc: new Date().toISOString(),
         inputDt: dtParam ?? 'now',
+      },
+    });
+  });
+
+  // 4b. Convert between timestamp formats (Unix s/ms, ISO 8601, RFC 2822, SQL)
+  app.get('/api/v1/convert', (req: Request, res: Response) => {
+    const rawValue =
+      typeof req.query.value === 'string'
+        ? req.query.value
+        : typeof req.query.input === 'string'
+          ? req.query.input
+          : typeof req.query.q === 'string'
+            ? req.query.q
+            : undefined;
+    const tzParam = typeof req.query.tz === 'string' ? req.query.tz.trim() : undefined;
+    const rawUnit = typeof req.query.unit === 'string' ? req.query.unit.trim().toLowerCase() : 'auto';
+
+    if ((rawValue && rawValue.length > 80) || (tzParam && tzParam.length > 80)) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETER',
+        message: 'Paramètre value ou tz trop long (max 80 caractères).',
+      });
+      return;
+    }
+
+    if (rawUnit !== 'auto' && rawUnit !== 'seconds' && rawUnit !== 'millis') {
+      res.status(400).json({
+        error: 'INVALID_UNIT',
+        message: 'Le paramètre "unit" doit être "auto", "seconds" ou "millis".',
+      });
+      return;
+    }
+
+    if (tzParam && !resolveLocationQuery({ tz: tzParam })) {
+      res.status(400).json({
+        error: 'INVALID_TIMEZONE',
+        message: `Fuseau horaire ou ville introuvable : "${tzParam}".`,
+      });
+      return;
+    }
+
+    const result = convertInstantFormat(
+      rawValue,
+      { tz: tzParam, unit: rawUnit as InstantUnitOption },
+      new Date()
+    );
+
+    if (!result) {
+      res.status(400).json({
+        error: 'INVALID_VALUE',
+        message:
+          'Format de date ou timestamp invalide. Exemples acceptés : 1700000000, 1700000000000, 2026-12-01T14:30:00Z, 2026-12-01 14:30:00 ou "now".',
+      });
+      return;
+    }
+
+    res.json({
+      ...result,
+      meta: {
+        requestedAtUtc: new Date().toISOString(),
+        source: 'iana-tzdb',
       },
     });
   });
@@ -245,6 +312,9 @@ async function createApp() {
   app.get('/api/v1/calendar', (req: Request, res: Response) => {
     const dateParam = typeof req.query.date === 'string' ? req.query.date.trim() : undefined;
     const tzParam = typeof req.query.tz === 'string' ? req.query.tz.trim() : undefined;
+    const country = parseHolidayCountry(
+      typeof req.query.country === 'string' ? req.query.country : undefined
+    );
 
     if ((dateParam && dateParam.length > 32) || (tzParam && tzParam.length > 80)) {
       res.status(400).json({
@@ -267,7 +337,7 @@ async function createApp() {
       resolvedTz = resolved.timezone;
     }
 
-    const info = getCalendarInfo(dateParam, resolvedTz, new Date());
+    const info = getCalendarInfo(dateParam, resolvedTz, new Date(), country);
     if (!info) {
       res.status(400).json({
         error: 'INVALID_DATE',
@@ -281,6 +351,8 @@ async function createApp() {
       meta: {
         requestedAtUtc: new Date().toISOString(),
         source: 'gregorian-iso8601',
+        country,
+        rule: HOLIDAY_COUNTRY_LABELS[country].rule,
       },
     });
   });
@@ -290,11 +362,14 @@ async function createApp() {
     const fromParam = typeof req.query.from === 'string' ? req.query.from.trim() : '';
     const toParam = typeof req.query.to === 'string' ? req.query.to.trim() : '';
     const inclusiveParam = typeof req.query.inclusive === 'string' ? req.query.inclusive.trim().toLowerCase() : '';
+    const country = parseHolidayCountry(
+      typeof req.query.country === 'string' ? req.query.country : undefined
+    );
 
     if (!fromParam || !toParam) {
       res.status(400).json({
         error: 'MISSING_PARAMETERS',
-        message: 'Les paramètres "from" et "to" (format AAAA-MM-JJ) sont requis.',
+        message: 'Les paramètres "from" et "to" (AAAA-MM-JJ ou AAAA-MM-JJTHH:MM:SS) sont requis.',
       });
       return;
     }
@@ -302,17 +377,17 @@ async function createApp() {
     if (fromParam.length > 32 || toParam.length > 32) {
       res.status(400).json({
         error: 'INVALID_PARAMETER',
-        message: 'Format de date invalide.',
+        message: 'Format de date ou d’heure invalide.',
       });
       return;
     }
 
     const inclusive = inclusiveParam === 'true' || inclusiveParam === '1';
-    const diff = computeDateDiff(fromParam, toParam, inclusive);
+    const diff = computeDateDiff(fromParam, toParam, inclusive, country);
     if (!diff) {
       res.status(400).json({
         error: 'INVALID_DATE',
-        message: 'Les dates "from" et "to" doivent être des dates valides au format AAAA-MM-JJ (1900–2100).',
+        message: 'Les paramètres "from" et "to" doivent être valides au format AAAA-MM-JJ ou AAAA-MM-JJTHH:MM:SS (1900–2100).',
       });
       return;
     }
@@ -321,15 +396,19 @@ async function createApp() {
       ...diff,
       meta: {
         requestedAtUtc: new Date().toISOString(),
-        businessDaysRule: 'france-l3133-1',
+        country,
+        businessDaysRule: HOLIDAY_COUNTRY_LABELS[country].rule,
       },
     });
   });
 
-  // 9. Add/subtract days, weeks, months, years, or French business days to a date
+  // 9. Add/subtract days, weeks, months, years, or country business days to a date
   app.get('/api/v1/calendar/add', (req: Request, res: Response) => {
     const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
-    const baseDate = rawDate || getCalendarInfo(undefined, 'UTC', new Date())!.date;
+    const country = parseHolidayCountry(
+      typeof req.query.country === 'string' ? req.query.country : undefined
+    );
+    const baseDate = rawDate || getCalendarInfo(undefined, 'UTC', new Date(), country)!.date;
 
     if (baseDate.length > 32) {
       res.status(400).json({
@@ -361,13 +440,17 @@ async function createApp() {
       return;
     }
 
-    const result = addToCalendarDate(baseDate, {
-      years: years.value,
-      months: months.value,
-      weeks: weeks.value,
-      days: days.value,
-      businessDays: businessDays.value,
-    });
+    const result = addToCalendarDate(
+      baseDate,
+      {
+        years: years.value,
+        months: months.value,
+        weeks: weeks.value,
+        days: days.value,
+        businessDays: businessDays.value,
+      },
+      country
+    );
 
     if (!result) {
       res.status(400).json({
@@ -381,15 +464,19 @@ async function createApp() {
       ...result,
       meta: {
         requestedAtUtc: new Date().toISOString(),
-        businessDaysRule: 'france-l3133-1',
+        country,
+        businessDaysRule: HOLIDAY_COUNTRY_LABELS[country].rule,
       },
     });
   });
 
-  // 10. List official French holidays, DST changes & astronomical seasons for a given year
+  // 10. List official public holidays (FR, BE, CH, CA, US, GB), DST changes & astronomical seasons for a given year
   app.get('/api/v1/calendar/holidays', (req: Request, res: Response) => {
     const rawYear = typeof req.query.year === 'string' ? req.query.year.trim() : '';
     const year = rawYear ? Number(rawYear) : new Date().getUTCFullYear();
+    const country = parseHolidayCountry(
+      typeof req.query.country === 'string' ? req.query.country : undefined
+    );
 
     if (!Number.isInteger(year) || year < 1900 || year > 2100) {
       res.status(400).json({
@@ -399,12 +486,14 @@ async function createApp() {
       return;
     }
 
-    const events = getYearEvents(year);
+    const events = getYearEvents(year, country);
     const holidays = events.filter((ev) => ev.isPublicHoliday);
     const easter = computeEasterSunday(year);
 
     res.json({
       year,
+      country,
+      countryName: HOLIDAY_COUNTRY_LABELS[country].name,
       isLeapYear: isLeapYear(year),
       easterSunday: formatIsoDate(easter.year, easter.month, easter.day),
       publicHolidaysCount: holidays.length,
@@ -412,8 +501,292 @@ async function createApp() {
       events,
       meta: {
         requestedAtUtc: new Date().toISOString(),
-        country: 'FR',
-        rule: 'Code du travail L3133-1',
+        country,
+        rule: HOLIDAY_COUNTRY_LABELS[country].rule,
+      },
+    });
+  });
+
+  // 10b. Find common office-hours meeting windows across multiple timezones
+  app.get('/api/v1/meeting', (req: Request, res: Response) => {
+    const rawZones = typeof req.query.zones === 'string' ? req.query.zones.trim() : '';
+    if (!rawZones) {
+      res.status(400).json({
+        error: 'MISSING_PARAMETERS',
+        message: 'Le paramètre "zones" (fuseaux ou villes séparés par des virgules) est requis.',
+      });
+      return;
+    }
+
+    const zoneList = rawZones
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+
+    if (zoneList.length === 0) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETER',
+        message: 'Veuillez fournir au moins un fuseau horaire valide.',
+      });
+      return;
+    }
+
+    const dateParam = typeof req.query.date === 'string' ? req.query.date.trim() : undefined;
+    const startHour = req.query.startHour !== undefined ? Number(req.query.startHour) : 9;
+    const endHour = req.query.endHour !== undefined ? Number(req.query.endHour) : 18;
+
+    if (
+      !Number.isFinite(startHour) ||
+      !Number.isFinite(endHour) ||
+      startHour < 0 ||
+      startHour > 23 ||
+      endHour < 1 ||
+      endHour > 24 ||
+      startHour >= endHour
+    ) {
+      res.status(400).json({
+        error: 'INVALID_WORK_HOURS',
+        message: 'startHour (0-23) doit être strictement inférieur à endHour (1-24).',
+      });
+      return;
+    }
+
+    const result = findCommonMeetingWindows(zoneList, dateParam, startHour, endHour, new Date());
+    if (!result) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETERS',
+        message: 'Impossible de calculer les créneaux : vérifiez "zones" et "date" (AAAA-MM-JJ).',
+      });
+      return;
+    }
+
+    res.json({
+      ...result,
+      meta: {
+        requestedAtUtc: new Date().toISOString(),
+        source: 'iana-tzdb',
+      },
+    });
+  });
+
+  // 10c. Generate downloadable RFC 5545 .ics calendar file via HTTP
+  app.get('/api/v1/calendar/ics', (req: Request, res: Response) => {
+    const dateParam =
+      typeof req.query.date === 'string' && req.query.date.trim()
+        ? req.query.date.trim()
+        : getCalendarInfo(undefined, 'UTC', new Date(), 'FR')!.date;
+    const timeParam = typeof req.query.time === 'string' ? req.query.time.trim() : undefined;
+    const titleParam =
+      typeof req.query.title === 'string' && req.query.title.trim()
+        ? req.query.title.trim().slice(0, 120)
+        : `Repère APITime (${dateParam})`;
+    const descriptionParam =
+      typeof req.query.description === 'string'
+        ? req.query.description.trim().slice(0, 500)
+        : undefined;
+    const durationRaw = Number(req.query.durationMinutes);
+    const durationMinutes = Number.isFinite(durationRaw) ? durationRaw : 60;
+
+    if (timeParam && !/^\d{2}:\d{2}(?::\d{2})?$/.test(timeParam)) {
+      res.status(400).json({
+        error: 'INVALID_TIME',
+        message: 'Le paramètre "time" doit être au format HH:MM ou HH:MM:SS.',
+      });
+      return;
+    }
+
+    const ics = buildIcsEvent({
+      uid: `api-${dateParam}-${Date.now()}`,
+      summary: titleParam,
+      description: descriptionParam,
+      date: dateParam,
+      time: timeParam,
+      durationMinutes,
+    });
+
+    if (!ics) {
+      res.status(400).json({
+        error: 'INVALID_DATE',
+        message: 'Le paramètre "date" doit être au format AAAA-MM-JJ (1900–2100).',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="apitime-${dateParam}.ics"`);
+    res.send(ics);
+  });
+
+  // 11. OpenAPI 3.1.0 machine-readable schema
+  app.get('/api/v1/openapi.json', (req: Request, res: Response) => {
+    const host = req.get('host');
+    const serverUrl = host ? `${req.protocol}://${host}` : '/';
+    res.json({
+      openapi: '3.1.0',
+      info: {
+        title: 'APITime REST API',
+        version: '1.1.0',
+        description:
+          'API JSON publique pour l’heure exacte IANA, la conversion de fuseaux, le calendrier ISO 8601, les jours fériés (FR, BE, CH, CA, US, GB) et le calcul d’échéances ouvrées.',
+      },
+      servers: [{ url: serverUrl }],
+      paths: {
+        '/api/v1/time': {
+          get: {
+            summary: 'Heure exacte, décalage UTC, état DST et éphémérides solaires',
+            parameters: [
+              { name: 'tz', in: 'query', schema: { type: 'string', example: 'Europe/Paris' } },
+              { name: 'city', in: 'query', schema: { type: 'string', example: 'paris' } },
+              { name: 'at', in: 'query', schema: { type: 'string' } },
+            ],
+            responses: { '200': { description: 'Instantané horaire IANA' }, '400': { description: 'Paramètre invalide' } },
+          },
+        },
+        '/api/v1/converttz': {
+          get: {
+            summary: 'Convertit une date/heure d’un fuseau source vers un fuseau cible',
+            parameters: [
+              { name: 'from', in: 'query', required: true, schema: { type: 'string', example: 'Europe/Paris' } },
+              { name: 'to', in: 'query', required: true, schema: { type: 'string', example: 'America/New_York' } },
+              { name: 'dt', in: 'query', schema: { type: 'string', example: '2026-12-01T14:30:00' } },
+            ],
+            responses: { '200': { description: 'Résultat de conversion de fuseaux' }, '400': { description: 'Paramètres manquants ou invalides' } },
+          },
+        },
+        '/api/v1/convert': {
+          get: {
+            summary: 'Convertit un timestamp Unix (s/ms), une date ISO 8601, RFC 2822 ou SQL entre formats',
+            parameters: [
+              { name: 'value', in: 'query', schema: { type: 'string', example: '1700000000' } },
+              { name: 'tz', in: 'query', schema: { type: 'string', default: 'UTC', example: 'Europe/Paris' } },
+              { name: 'unit', in: 'query', schema: { type: 'string', enum: ['auto', 'seconds', 'millis'], default: 'auto' } },
+            ],
+            responses: { '200': { description: 'Représentation multi-formats de l’instant' }, '400': { description: 'Valeur, unité ou fuseau invalide' } },
+          },
+        },
+        '/api/v1/calendar': {
+          get: {
+            summary: 'Informations calendaires ISO 8601 et événements du jour',
+            parameters: [
+              { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
+              { name: 'tz', in: 'query', schema: { type: 'string', default: 'UTC' } },
+              { name: 'country', in: 'query', schema: { type: 'string', enum: ['FR', 'BE', 'CH', 'CA', 'US', 'GB'], default: 'FR' } },
+            ],
+            responses: { '200': { description: 'Fiche calendaire' } },
+          },
+        },
+        '/api/v1/calendar/diff': {
+          get: {
+            summary: 'Délai exact (jours, heures, minutes, secondes, jours ouvrés) entre deux dates/heures',
+            parameters: [
+              { name: 'from', in: 'query', required: true, schema: { type: 'string', example: '2026-11-29T09:00:00' } },
+              { name: 'to', in: 'query', required: true, schema: { type: 'string', example: '2026-12-25T18:30:00' } },
+              { name: 'inclusive', in: 'query', schema: { type: 'boolean', default: false } },
+              { name: 'country', in: 'query', schema: { type: 'string', enum: ['FR', 'BE', 'CH', 'CA', 'US', 'GB'], default: 'FR' } },
+            ],
+            responses: { '200': { description: 'Délai calculé' } },
+          },
+        },
+        '/api/v1/calendar/add': {
+          get: {
+            summary: 'Ajoute ou retranche jours, semaines, mois, années ou jours ouvrés',
+            parameters: [
+              { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
+              { name: 'days', in: 'query', schema: { type: 'integer' } },
+              { name: 'businessDays', in: 'query', schema: { type: 'integer' } },
+              { name: 'weeks', in: 'query', schema: { type: 'integer' } },
+              { name: 'months', in: 'query', schema: { type: 'integer' } },
+              { name: 'years', in: 'query', schema: { type: 'integer' } },
+              { name: 'country', in: 'query', schema: { type: 'string', enum: ['FR', 'BE', 'CH', 'CA', 'US', 'GB'], default: 'FR' } },
+            ],
+            responses: { '200': { description: 'Date d’échéance calculée' } },
+          },
+        },
+        '/api/v1/calendar/holidays': {
+          get: {
+            summary: 'Jours fériés officiels, changements d’heure et saisons astronomiques d’une année',
+            parameters: [
+              { name: 'year', in: 'query', schema: { type: 'integer', minimum: 1900, maximum: 2100 } },
+              { name: 'country', in: 'query', schema: { type: 'string', enum: ['FR', 'BE', 'CH', 'CA', 'US', 'GB'], default: 'FR' } },
+            ],
+            responses: { '200': { description: 'Liste des événements et jours fériés' } },
+          },
+        },
+        '/api/v1/meeting': {
+          get: {
+            summary: 'Trouve les créneaux ouvrés communs entre plusieurs fuseaux horaires',
+            parameters: [
+              { name: 'zones', in: 'query', required: true, schema: { type: 'string', example: 'Europe/Paris,America/New_York' } },
+              { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
+              { name: 'startHour', in: 'query', schema: { type: 'integer', default: 9 } },
+              { name: 'endHour', in: 'query', schema: { type: 'integer', default: 18 } },
+            ],
+            responses: { '200': { description: 'Créneaux horaires communs et grille complète 24h' } },
+          },
+        },
+        '/api/v1/calendar/ics': {
+          get: {
+            summary: 'Génère un événement calendrier RFC 5545 (.ics) téléchargeable',
+            parameters: [
+              { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
+              { name: 'time', in: 'query', schema: { type: 'string', example: '14:30' } },
+              { name: 'title', in: 'query', schema: { type: 'string', example: 'Point équipe' } },
+              { name: 'description', in: 'query', schema: { type: 'string' } },
+              { name: 'durationMinutes', in: 'query', schema: { type: 'integer', default: 60 } },
+            ],
+            responses: { '200': { description: 'Fichier text/calendar (.ics)' } },
+          },
+        },
+        '/api/v1/zones': {
+          get: {
+            summary: 'Recherche et liste des villes et fuseaux IANA',
+            parameters: [
+              { name: 'q', in: 'query', schema: { type: 'string' } },
+              { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200, default: 50 } },
+            ],
+            responses: { '200': { description: 'Liste de fuseaux horaires' } },
+          },
+        },
+        '/api/v1/batch': {
+          post: {
+            summary: 'Interroge jusqu’à 50 fuseaux horaires en une seule requête JSON',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['zones'],
+                    properties: {
+                      zones: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+                      at: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { '200': { description: 'Résultats agrégés' } },
+          },
+        },
+        '/api/v1/sync': {
+          get: {
+            summary: 'Horodatage serveur UTC en millisecondes pour calibration d’horloge',
+            responses: { '200': { description: 'Horodatage UTC' } },
+          },
+        },
+        '/api/v1/health': {
+          get: {
+            summary: 'Vérification de disponibilité du service',
+            responses: { '200': { description: 'Service opérationnel' } },
+          },
+        },
+        '/api/v1/openapi.json': {
+          get: {
+            summary: 'Schéma OpenAPI 3.1.0 complet de l’API APITime',
+            responses: { '200': { description: 'Spécification OpenAPI JSON' } },
+          },
+        },
       },
     });
   });

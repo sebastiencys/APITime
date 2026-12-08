@@ -1,19 +1,30 @@
 import { useState, useEffect, useMemo } from 'react';
-import { TopBar, AppView } from './components/TopBar.tsx';
+import { TopBar, AppView, ActiveTimerIndicator } from './components/TopBar.tsx';
 import { ClockHero } from './components/ClockHero.tsx';
 import { WorldClocksGrid } from './components/WorldClocksGrid.tsx';
 import { TimezoneComparator } from './components/TimezoneComparator.tsx';
 import { CalendarView } from './components/CalendarView.tsx';
-import { ApiExplorer, ExplorerPreset, ApiEndpointId } from './components/ApiExplorer.tsx';
-import { ApiDocumentation } from './components/ApiDocumentation.tsx';
+import { TimersView } from './components/TimersView.tsx';
+import { FormatConverterView } from './components/FormatConverterView.tsx';
+import { ApiExplorer, ExplorerPreset } from './components/ApiExplorer.tsx';
 import { DEFAULT_PINNED_SLUGS } from './lib/cities.ts';
 import {
   getTimeSnapshot,
   findNextDstTransition,
   isValidIanaTimezone,
   detectDeviceTimezone,
+  resolveLocationQuery,
+  InstantUnitOption,
 } from './lib/timeEngine.ts';
+import {
+  computeStopwatchStats,
+  computeTimerRemaining,
+  pickPriorityRunningStopwatch,
+} from './lib/timerEngine.ts';
 import { useServerClock } from './lib/useServerClock.ts';
+import { useTimerStore } from './lib/useTimerStore.ts';
+import { useCalendarNotes } from './lib/useCalendarNotes.ts';
+import { OfflineIndicator } from './components/PWAStatusControls.tsx';
 
 function readStored<T>(key: string, fallback: T): T {
   try {
@@ -25,19 +36,40 @@ function readStored<T>(key: string, fallback: T): T {
   }
 }
 
+const VALID_VIEWS: AppView[] = ['clock', 'compare', 'calendar', 'timers', 'convert', 'api'];
+
+function parseViewParam(raw: string | null): AppView | null {
+  if (!raw) return null;
+  return VALID_VIEWS.includes(raw as AppView) ? (raw as AppView) : null;
+}
+
 export default function App() {
-  const [activeView, setActiveView] = useState<AppView>('clock');
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return parseViewParam(params.get('view')) ?? 'clock';
+  });
 
   const [deviceTimezone, setDeviceTimezone] = useState<string>(() =>
     detectDeviceTimezone()
   );
 
   const [tzMode, setTzMode] = useState<'auto' | 'manual'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlTz = params.get('tz');
+    if (urlTz && resolveLocationQuery({ tz: urlTz })) {
+      return 'manual';
+    }
     const mode = readStored<string>('apitime:tz_mode', 'auto');
     return mode === 'manual' ? 'manual' : 'auto';
   });
 
   const [manualTimezone, setManualTimezone] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlTz = params.get('tz');
+    const resolvedUrl = urlTz ? resolveLocationQuery({ tz: urlTz }) : null;
+    if (resolvedUrl) {
+      return resolvedUrl.timezone;
+    }
     const saved = readStored<string>('apitime:tz', '');
     return isValidIanaTimezone(saved) ? saved : detectDeviceTimezone();
   });
@@ -65,6 +97,24 @@ export default function App() {
   const [explorerPreset, setExplorerPreset] = useState<ExplorerPreset | null>(null);
 
   const { now, sync, calibrate } = useServerClock();
+  const timerStore = useTimerStore();
+  const calendarNotes = useCalendarNotes(activeTimezone, timerStore.soundEnabled);
+
+  useEffect(() => {
+    const runningTimer = timerStore.timers.find((t) => t.status === 'running');
+    if (runningTimer) {
+      const snap = computeTimerRemaining(runningTimer, timerStore.nowMs);
+      document.title = `${snap.formattedHms} · ${runningTimer.label} — APITime`;
+      return;
+    }
+    const prioritySw = pickPriorityRunningStopwatch(timerStore.stopwatches);
+    if (prioritySw) {
+      const swStats = computeStopwatchStats(prioritySw, timerStore.nowMs);
+      document.title = `${swStats.formattedHms} · ${prioritySw.label} — APITime`;
+      return;
+    }
+    document.title = 'APITime — Time-tracking tool with JSON API';
+  }, [timerStore.timers, timerStore.stopwatches, timerStore.nowMs]);
 
   // Re-detect OS/device timezone when window regains focus or visibility
   useEffect(() => {
@@ -99,6 +149,45 @@ export default function App() {
       // ignore
     }
   }, [tzMode, manualTimezone]);
+
+  // Sync URL query params (?view=...&tz=...) for shareable links without breaking direct routes
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (activeView === 'clock') {
+        url.searchParams.delete('view');
+      } else {
+        url.searchParams.set('view', activeView);
+      }
+      if (tzMode === 'manual' && manualTimezone) {
+        url.searchParams.set('tz', manualTimezone);
+      } else {
+        url.searchParams.delete('tz');
+      }
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeView, tzMode, manualTimezone]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      setActiveView(parseViewParam(params.get('view')) ?? 'clock');
+      const urlTz = params.get('tz');
+      const resolved = urlTz ? resolveLocationQuery({ tz: urlTz }) : null;
+      if (resolved) {
+        setManualTimezone(resolved.timezone);
+        setTzMode('manual');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   useEffect(() => {
     try {
@@ -185,26 +274,33 @@ export default function App() {
       tz,
       nonce: Date.now(),
     });
-    setActiveView('explorer');
+    setActiveView('api');
   };
 
   const openExplorerWithConvert = (from: string, to: string, dt: string) => {
     setExplorerPreset({
-      endpoint: 'convert',
+      endpoint: 'converttz',
       from,
       to,
       dt,
       nonce: Date.now(),
     });
-    setActiveView('explorer');
+    setActiveView('api');
   };
 
-  const openExplorerEndpoint = (endpoint: ApiEndpointId) => {
+  const openExplorerWithInstantConvert = (
+    value: string,
+    tz: string,
+    unit: InstantUnitOption
+  ) => {
     setExplorerPreset({
-      endpoint,
+      endpoint: 'convert',
+      value,
+      tz,
+      unit,
       nonce: Date.now(),
     });
-    setActiveView('explorer');
+    setActiveView('api');
   };
 
   const openExplorerPreset = (preset: Omit<ExplorerPreset, 'nonce'>) => {
@@ -212,16 +308,70 @@ export default function App() {
       ...preset,
       nonce: Date.now(),
     });
-    setActiveView('explorer');
+    setActiveView('api');
   };
+
+  const activeTimerIndicator = useMemo<ActiveTimerIndicator | null>(() => {
+    if (timerStore.ringingTimerIds.length > 0) {
+      const ringingTimer =
+        timerStore.timers.find((t) => timerStore.ringingTimerIds.includes(t.id)) ??
+        timerStore.timers[0];
+      return {
+        text: `Sonnerie · ${ringingTimer ? ringingTimer.label : 'Minuteur'}`,
+        ariaLabel: `Sonnerie en cours (${ringingTimer ? ringingTimer.label : 'Minuteur'}) — ouvrir l’onglet Minuteur`,
+        isFinished: true,
+        isRinging: true,
+      };
+    }
+    const finishedTimer = timerStore.timers.find((t) => t.status === 'finished');
+    if (finishedTimer) {
+      return {
+        text: `Terminé · ${finishedTimer.label}`,
+        ariaLabel: `Minuteur terminé (${finishedTimer.label}) — ouvrir l’onglet Minuteur`,
+        isFinished: true,
+      };
+    }
+    const runningTimer = timerStore.timers.find((t) => t.status === 'running');
+    const runningStopwatches = timerStore.stopwatches.filter((sw) => sw.status === 'running');
+    const prioritySw = pickPriorityRunningStopwatch(timerStore.stopwatches);
+
+    if (runningTimer) {
+      const snap = computeTimerRemaining(runningTimer, timerStore.nowMs);
+      if (runningStopwatches.length > 0 && prioritySw) {
+        return {
+          text: `${snap.formattedHms} · +${runningStopwatches.length} chrono${runningStopwatches.length > 1 ? 's' : ''}`,
+          ariaLabel: `Minuteur (${runningTimer.label} : ${snap.formattedHms}) et ${runningStopwatches.length} chronomètre(s) en cours — ouvrir l’onglet Minuteur`,
+        };
+      }
+      return {
+        text: snap.formattedHms,
+        ariaLabel: `Minuteur en cours (${runningTimer.label} : ${snap.formattedHms}) — ouvrir l’onglet Minuteur`,
+      };
+    }
+    if (prioritySw) {
+      const firstStats = computeStopwatchStats(prioritySw, timerStore.nowMs);
+      const countPrefix =
+        runningStopwatches.length > 1 ? `${runningStopwatches.length} chronos ·` : 'Chrono';
+      return {
+        text: `${countPrefix} ${firstStats.formattedHms}`,
+        ariaLabel:
+          runningStopwatches.length > 1
+            ? `${runningStopwatches.length} chronomètres en cours (prioritaire : ${prioritySw.label} à ${firstStats.formattedHms}) — ouvrir l’onglet Minuteur`
+            : `Chronomètre en cours (${prioritySw.label} : ${firstStats.formattedHms}) — ouvrir l’onglet Minuteur`,
+      };
+    }
+    return null;
+  }, [timerStore.timers, timerStore.stopwatches, timerStore.nowMs, timerStore.ringingTimerIds]);
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-slate-50 text-slate-900 dark:bg-[#0B0E17] dark:text-slate-100">
       <TopBar
         activeView={activeView}
         isDark={isDark}
+        activeTimerIndicator={activeTimerIndicator}
         onToggleDark={() => setIsDark((v) => !v)}
         onNavigate={setActiveView}
+        onStopAlarms={timerStore.stopAllAlarms}
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
@@ -259,6 +409,7 @@ export default function App() {
           <TimezoneComparator
             targetIds={comparatorTargets}
             defaultBaseTimezone={activeTimezone}
+            use24h={use24h}
             onAddTarget={handleAddComparatorTarget}
             onRemoveTarget={handleRemoveComparatorTarget}
             onOpenApiConvert={openExplorerWithConvert}
@@ -269,15 +420,25 @@ export default function App() {
           <CalendarView
             now={now}
             activeTimezone={activeTimezone}
+            notes={calendarNotes.notes}
+            onAddNote={calendarNotes.addNote}
+            onDeleteNote={calendarNotes.deleteNote}
             onOpenApiPreset={openExplorerPreset}
           />
         )}
 
-        {activeView === 'explorer' && <ApiExplorer preset={explorerPreset} />}
-
-        {activeView === 'docs' && (
-          <ApiDocumentation onTryEndpoint={openExplorerEndpoint} />
+        {activeView === 'timers' && (
+          <TimersView store={timerStore} activeTimezone={activeTimezone} />
         )}
+
+        {activeView === 'convert' && (
+          <FormatConverterView
+            defaultTimezone={activeTimezone}
+            onOpenApiInstantConvert={openExplorerWithInstantConvert}
+          />
+        )}
+
+        {activeView === 'api' && <ApiExplorer preset={explorerPreset} />}
       </main>
 
       <footer className="border-t border-slate-200 bg-white py-6 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#0B0E17] dark:text-slate-400">
@@ -298,7 +459,7 @@ export default function App() {
               onClick={() => setActiveView('compare')}
               className="hover:text-slate-900 dark:hover:text-slate-200"
             >
-              Comparateur
+              Fuseaux horaires
             </button>
             <button
               type="button"
@@ -309,21 +470,29 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('explorer')}
+              onClick={() => setActiveView('timers')}
               className="hover:text-slate-900 dark:hover:text-slate-200"
             >
-              Explorateur API
+              Minuteur &amp; Chrono
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('docs')}
+              onClick={() => setActiveView('convert')}
               className="hover:text-slate-900 dark:hover:text-slate-200"
             >
-              Documentation
+              Unix &harr; ISO 8601
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('api')}
+              className="hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              API &amp; Documentation
             </button>
           </div>
         </div>
       </footer>
+      <OfflineIndicator />
     </div>
   );
 }

@@ -13,6 +13,8 @@ import {
   searchTimezones,
   detectDeviceTimezone,
   buildTimelineGrid,
+  findCommonMeetingWindows,
+  convertInstantFormat,
 } from './timeEngine.ts';
 
 test('validates every city entry in WORLD_CITIES catalog', () => {
@@ -163,4 +165,65 @@ test('builds 24h and 12h timeline grids with accurate day shifts and half-hour o
   assert.equal(grid12.rows[0].cells[5].hours, '14');
   assert.equal(grid12.rows[0].cells[0].hours, '09');
   assert.equal(grid12.rows[0].cells[11].hours, '20');
+});
+
+test('finds common office-hour meeting slots across Europe/Paris and America/New_York', () => {
+  const res = findCommonMeetingWindows(['Europe/Paris', 'America/New_York'], '2026-12-07', 9, 18);
+  assert.ok(res);
+  assert.equal(res.zonesCount, 2);
+  // 15:00, 16:00, 17:00 Paris correspond to 09:00, 10:00, 11:00 NY (3 matching hourly slots in [9,18))
+  assert.equal(res.matchingSlotsCount, 3);
+  assert.equal(res.matchingSlots[0].zones[0].localTime, '15:00');
+  assert.equal(res.matchingSlots[0].zones[1].localTime, '09:00');
+});
+
+test('converts Unix timestamps, ISO 8601, local datetimes, and RFC 2822 formats accurately', () => {
+  const refNow = new Date('2023-11-14T22:13:20.000Z'); // Unix 1700000000
+
+  // Unix seconds -> ISO 8601 + Paris local offset (+01:00 in November)
+  const fromUnixSec = convertInstantFormat('1700000000', { tz: 'Europe/Paris' }, refNow);
+  assert.ok(fromUnixSec);
+  assert.equal(fromUnixSec.input.detectedFormat, 'unix_seconds');
+  assert.equal(fromUnixSec.unixSeconds, 1700000000);
+  assert.equal(fromUnixSec.unixMillis, 1700000000000);
+  assert.equal(fromUnixSec.utcIso, '2023-11-14T22:13:20.000Z');
+  assert.equal(fromUnixSec.iso8601, '2023-11-14T23:13:20+01:00');
+  assert.equal(fromUnixSec.sqlLocal, '2023-11-14 23:13:20');
+  assert.equal(fromUnixSec.relativeFormatted, 'À l’instant');
+
+  // Auto-detected Unix milliseconds with fractional ms
+  const fromUnixMs = convertInstantFormat('1700000000123', { tz: 'UTC' }, refNow);
+  assert.ok(fromUnixMs);
+  assert.equal(fromUnixMs.input.detectedFormat, 'unix_millis');
+  assert.equal(fromUnixMs.utcIso, '2023-11-14T22:13:20.123Z');
+  assert.equal(fromUnixMs.iso8601, '2023-11-14T22:13:20.123+00:00');
+
+  // Explicit unit override ('millis' for small number)
+  const smallMs = convertInstantFormat('500', { tz: 'UTC', unit: 'millis' }, refNow);
+  assert.ok(smallMs);
+  assert.equal(smallMs.input.detectedFormat, 'unix_millis');
+  assert.equal(smallMs.unixMillis, 500);
+  assert.equal(smallMs.utcIso, '1970-01-01T00:00:00.500Z');
+
+  // ISO 8601 -> Unix
+  const fromIso = convertInstantFormat('2023-11-14T22:13:20Z', { tz: 'America/New_York' }, refNow);
+  assert.ok(fromIso);
+  assert.equal(fromIso.input.detectedFormat, 'iso8601');
+  assert.equal(fromIso.unixSeconds, 1700000000);
+  assert.equal(fromIso.iso8601, '2023-11-14T17:13:20-05:00');
+
+  // Local datetime string in target timezone -> Unix & UTC
+  const fromLocal = convertInstantFormat('2026-07-15 14:00:00', { tz: 'Europe/Paris' }, refNow);
+  assert.ok(fromLocal);
+  assert.equal(fromLocal.input.detectedFormat, 'local_datetime');
+  assert.equal(fromLocal.utcIso, '2026-07-15T12:00:00.000Z');
+
+  // Negative Unix timestamp (before 1970)
+  const preEpoch = convertInstantFormat('-86400', { tz: 'UTC' }, refNow);
+  assert.ok(preEpoch);
+  assert.equal(preEpoch.utcIso, '1969-12-31T00:00:00.000Z');
+
+  // Invalid inputs & invalid timezone
+  assert.equal(convertInstantFormat('not-a-date', { tz: 'UTC' }, refNow), null);
+  assert.equal(convertInstantFormat('1700000000', { tz: 'Mars/Invalid' }, refNow), null);
 });

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -6,6 +6,9 @@ import {
   Copy,
   Check,
   Calendar as CalendarIcon,
+  Download,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import {
   getCalendarInfo,
@@ -18,13 +21,47 @@ import {
   addDaysUtc,
   formatIsoDate,
   parseIsoDateString,
+  buildIcsEvent,
+  parseHolidayCountry,
+  HOLIDAY_COUNTRY_LABELS,
+  HolidayCountry,
   CalendarEvent,
 } from '../lib/calendarEngine.ts';
+import { getTimeSnapshot } from '../lib/timeEngine.ts';
+import {
+  PersonalCalendarNote,
+  getUpcomingCalendarNotes,
+} from '../lib/calendarNotes.ts';
 import { ExplorerPreset, CalendarAddUnit } from './ApiExplorer.tsx';
+
+const COUNTRY_STORAGE_KEY = 'apitime:calendar_country:v1';
+
+function readStoredCountry(): HolidayCountry {
+  try {
+    return parseHolidayCountry(window.localStorage.getItem(COUNTRY_STORAGE_KEY));
+  } catch {
+    return 'FR';
+  }
+}
+
+function downloadIcsFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
 
 interface CalendarViewProps {
   now: Date;
   activeTimezone: string;
+  notes: PersonalCalendarNote[];
+  onAddNote: (date: string, title: string, time?: string) => void;
+  onDeleteNote: (id: string) => void;
   onOpenApiPreset: (preset: Omit<ExplorerPreset, 'nonce'>) => void;
 }
 
@@ -95,15 +132,32 @@ function buildMonthRows(year: number, month: number, eventsByDate: Map<string, C
   return rows;
 }
 
+const CALENDAR_YEARS = Array.from({ length: 201 }, (_, i) => 1900 + i);
+
 export const CalendarView: React.FC<CalendarViewProps> = ({
   now,
   activeTimezone,
+  notes,
+  onAddNote,
+  onDeleteNote,
   onOpenApiPreset,
 }) => {
+  const [holidayCountry, setHolidayCountry] = useState<HolidayCountry>(() => readStoredCountry());
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteTime, setNoteTime] = useState('');
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COUNTRY_STORAGE_KEY, holidayCountry);
+    } catch {
+      // ignore
+    }
+  }, [holidayCountry]);
+
   const todayInfo = useMemo(
-    () => getCalendarInfo(undefined, activeTimezone, now)!,
+    () => getCalendarInfo(undefined, activeTimezone, now, holidayCountry)!,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeTimezone, Math.floor(now.getTime() / 60000)]
+    [activeTimezone, holidayCountry, Math.floor(now.getTime() / 60000)]
   );
 
   const [selectedDate, setSelectedDate] = useState<string>(todayInfo.date);
@@ -112,7 +166,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   // Date diff calculator state
   const [diffFrom, setDiffFrom] = useState<string>(todayInfo.date);
+  const [diffFromTime, setDiffFromTime] = useState<string>('00:00:00');
   const [diffTo, setDiffTo] = useState<string>(() => `${todayInfo.year}-12-25`);
+  const [diffToTime, setDiffToTime] = useState<string>('00:00:00');
   const [diffInclusive, setDiffInclusive] = useState<boolean>(false);
 
   // Date arithmetic calculator state
@@ -128,45 +184,99 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const selectedInfo = useMemo(() => {
-    return getCalendarInfo(selectedDate, activeTimezone, now) ?? todayInfo;
-  }, [selectedDate, activeTimezone, now, todayInfo]);
+    return getCalendarInfo(selectedDate, activeTimezone, now, holidayCountry) ?? todayInfo;
+  }, [selectedDate, activeTimezone, now, holidayCountry, todayInfo]);
+
+  const notesByDate = useMemo(() => {
+    const map = new Map<string, PersonalCalendarNote[]>();
+    for (const note of notes) {
+      const list = map.get(note.date);
+      if (list) list.push(note);
+      else map.set(note.date, [note]);
+    }
+    return map;
+  }, [notes]);
+
+  const selectedDayNotes = useMemo(
+    () => notesByDate.get(selectedInfo.date) ?? [],
+    [notesByDate, selectedInfo.date]
+  );
+
+  const upcomingNotes = useMemo(
+    () => getUpcomingCalendarNotes(notes, todayInfo.date),
+    [notes, todayInfo.date]
+  );
+
+  const handleAddNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = noteTitle.trim();
+    if (!trimmed) return;
+    onAddNote(selectedInfo.date, trimmed, noteTime.trim() || undefined);
+    setNoteTitle('');
+    setNoteTime('');
+  };
+
+  const handleDeleteNote = (id: string) => {
+    onDeleteNote(id);
+  };
 
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>();
     const years = [viewYear - 1, viewYear, viewYear + 1];
     for (const y of years) {
-      for (const ev of getYearEvents(y)) {
+      for (const ev of getYearEvents(y, holidayCountry)) {
         const list = map.get(ev.date);
         if (list) list.push(ev);
         else map.set(ev.date, [ev]);
       }
     }
     return map;
-  }, [viewYear]);
+  }, [viewYear, holidayCountry]);
 
   const monthRows = useMemo(
     () => buildMonthRows(viewYear, viewMonth, eventsByDate),
     [viewYear, viewMonth, eventsByDate]
   );
 
+  const normalizeTimeStr = (t: string): string => {
+    if (!t) return '00:00:00';
+    return t.length === 5 ? `${t}:00` : t;
+  };
+
+  const diffHasCustomTime =
+    normalizeTimeStr(diffFromTime) !== '00:00:00' ||
+    normalizeTimeStr(diffToTime) !== '00:00:00';
+
+  const diffFromQuery = diffHasCustomTime
+    ? `${diffFrom}T${normalizeTimeStr(diffFromTime)}`
+    : diffFrom;
+  const diffToQuery = diffHasCustomTime
+    ? `${diffTo}T${normalizeTimeStr(diffToTime)}`
+    : diffTo;
+
   const diffResult = useMemo(
-    () => computeDateDiff(diffFrom, diffTo, diffInclusive),
-    [diffFrom, diffTo, diffInclusive]
+    () => computeDateDiff(diffFromQuery, diffToQuery, diffInclusive, holidayCountry),
+    [diffFromQuery, diffToQuery, diffInclusive, holidayCountry]
   );
 
   const signedAmount = addDirection * Math.max(0, Math.min(addAmount || 0, 3650));
   const addResult = useMemo(() => {
-    return addToCalendarDate(addDate, { [addUnit]: signedAmount });
-  }, [addDate, addUnit, signedAmount]);
+    return addToCalendarDate(addDate, { [addUnit]: signedAmount }, holidayCountry);
+  }, [addDate, addUnit, signedAmount, holidayCountry]);
 
   const yearEvents = useMemo(() => {
-    const all = getYearEvents(eventsYear);
+    const all = getYearEvents(eventsYear, holidayCountry);
     if (eventsFilter === 'holidays') return all.filter((e) => e.isPublicHoliday);
     if (eventsFilter === 'astronomy') {
       return all.filter((e) => e.category === 'astronomy' || e.category === 'dst_eu');
     }
     return all;
-  }, [eventsYear, eventsFilter]);
+  }, [eventsYear, holidayCountry, eventsFilter]);
+
+  const yearPublicHolidaysCount = useMemo(
+    () => getYearEvents(eventsYear, holidayCountry).filter((e) => e.isPublicHoliday).length,
+    [eventsYear, holidayCountry]
+  );
 
   const selectAndFocusDate = (iso: string) => {
     const parsed = parseIsoDateString(iso);
@@ -203,10 +313,30 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
   };
 
-  const calendarApiPath = `/api/v1/calendar?date=${selectedInfo.date}&tz=${encodeURIComponent(activeTimezone)}`;
-  const diffApiPath = `/api/v1/calendar/diff?from=${encodeURIComponent(diffFrom)}&to=${encodeURIComponent(diffTo)}${diffInclusive ? '&inclusive=true' : ''}`;
-  const addApiPath = `/api/v1/calendar/add?date=${encodeURIComponent(addDate)}&${addUnit}=${signedAmount}`;
-  const holidaysApiPath = `/api/v1/calendar/holidays?year=${eventsYear}`;
+  const countrySuffix = holidayCountry !== 'FR' ? `&country=${holidayCountry}` : '';
+  const calendarApiPath = `/api/v1/calendar?date=${selectedInfo.date}&tz=${encodeURIComponent(activeTimezone)}${countrySuffix}`;
+  const diffApiPath = `/api/v1/calendar/diff?from=${encodeURIComponent(diffFromQuery)}&to=${encodeURIComponent(diffToQuery)}${diffInclusive && !diffHasCustomTime ? '&inclusive=true' : ''}${countrySuffix}`;
+  const addApiPath = `/api/v1/calendar/add?date=${encodeURIComponent(addDate)}&${addUnit}=${signedAmount}${countrySuffix}`;
+  const holidaysApiPath = `/api/v1/calendar/holidays?year=${eventsYear}${countrySuffix}`;
+
+  const exportSelectedDateIcs = () => {
+    const primaryTitle =
+      selectedDayNotes[0]?.title ??
+      selectedInfo.events[0]?.title ??
+      `Repère du ${selectedInfo.formattedDate}`;
+    const descParts = [
+      ...selectedInfo.events.map((e) => `${e.title} (${e.categoryLabel})`),
+      ...selectedDayNotes.map((n) => (n.time ? `${n.time} — ${n.title}` : n.title)),
+    ];
+    const ics = buildIcsEvent({
+      uid: `date-${selectedInfo.date}`,
+      summary: primaryTitle,
+      description: descParts.join('\n') || `Semaine ${selectedInfo.isoWeek}, Jour ${selectedInfo.dayOfYear}`,
+      date: selectedInfo.date,
+      time: selectedDayNotes[0]?.time,
+    });
+    if (ics) downloadIcsFile(`apitime-${selectedInfo.date}.ics`, ics);
+  };
 
   return (
     <div className="space-y-8 min-w-0">
@@ -221,12 +351,28 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               Calendrier &amp; Repères annuels
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Semaine ISO, jour de l’année, jours fériés officiels et repères astronomiques pour{' '}
+              Semaine ISO, jour de l’année, jours fériés ({HOLIDAY_COUNTRY_LABELS[holidayCountry].name}) et repères astronomiques pour{' '}
               <span className="font-mono text-slate-700 dark:text-slate-300">{activeTimezone}</span>
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label htmlFor="calendar-country-select" className="sr-only">
+              Pays des jours fériés
+            </label>
+            <select
+              id="calendar-country-select"
+              aria-label="Pays des jours fériés"
+              value={holidayCountry}
+              onChange={(e) => setHolidayCountry(parseHolidayCountry(e.target.value))}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {(Object.keys(HOLIDAY_COUNTRY_LABELS) as HolidayCountry[]).map((code) => (
+                <option key={code} value={code}>
+                  {code} · {HOLIDAY_COUNTRY_LABELS[code].name}
+                </option>
+              ))}
+            </select>
             {selectedInfo.date !== todayInfo.date && (
               <button
                 type="button"
@@ -251,6 +397,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   endpoint: 'calendar',
                   date: selectedInfo.date,
                   tz: activeTimezone,
+                  country: holidayCountry,
                 })
               }
               className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
@@ -281,7 +428,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{selectedInfo.isWeekend ? 'Week-end' : 'Jour ouvré potentiel'}</span>
                 <span aria-hidden="true">·</span>
-                <span>{selectedInfo.isFrenchHoliday ? 'Jour férié (France)' : 'Jour non férié (FR)'}</span>
+                <span>
+                  {selectedInfo.isPublicHoliday
+                    ? `Jour férié (${HOLIDAY_COUNTRY_LABELS[holidayCountry].name})`
+                    : `Jour non férié (${holidayCountry})`}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">Trimestre T{selectedInfo.quarter}</span>
               </div>
@@ -339,11 +490,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </div>
             </div>
 
-            {/* Day Event(s) */}
+            {/* Day Event(s) & Personal Reminders */}
             <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                Événement du jour
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Événement &amp; rappels du jour
+                </h2>
+                <button
+                  type="button"
+                  onClick={exportSelectedDateIcs}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-sky-400"
+                >
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  Exporter .ics
+                </button>
+              </div>
               {selectedInfo.events.length > 0 ? (
                 <ul data-testid="calendar-day-events" className="mt-2.5 divide-y divide-slate-100 dark:divide-slate-800">
                   {selectedInfo.events.map((ev) => (
@@ -365,6 +526,97 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   Aucun jour férié ou repère officiel répertorié pour cette date.
                 </p>
               )}
+
+              {/* Personal localStorage notes for selected date */}
+              <div className="mt-4 space-y-2.5">
+                {selectedDayNotes.length > 0 && (
+                  <ul
+                    data-testid="calendar-personal-notes"
+                    className="divide-y divide-slate-100 rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 dark:divide-slate-800 dark:border-emerald-900/50 dark:bg-emerald-950/20"
+                  >
+                    {selectedDayNotes.map((note) => (
+                      <li key={note.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {note.title}
+                          </span>
+                          {note.time && (
+                            <span className="ml-2 font-mono text-emerald-700 dark:text-emerald-300">
+                              {note.time}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Exporter ${note.title} en .ics`}
+                            onClick={() => {
+                              const ics = buildIcsEvent({
+                                uid: note.id,
+                                summary: note.title,
+                                date: note.date,
+                                time: note.time,
+                              });
+                              if (ics) downloadIcsFile(`apitime-${note.date}.ics`, ics);
+                            }}
+                            className="rounded p-1 text-slate-500 hover:bg-white hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-sky-400"
+                          >
+                            <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Supprimer ${note.title}`}
+                            onClick={() => handleDeleteNote(note.id)}
+                            className="rounded p-1 text-slate-500 hover:bg-white hover:text-rose-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-rose-400"
+                          >
+                            <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <form onSubmit={handleAddNote} className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label htmlFor="personal-note-title" className="sr-only">
+                      Ajouter une note ou un rappel personnel
+                    </label>
+                    <input
+                      id="personal-note-title"
+                      type="text"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      placeholder="Ajouter un rappel personnel…"
+                      maxLength={64}
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                    <label htmlFor="personal-note-time" className="sr-only">
+                      Heure optionnelle du rappel
+                    </label>
+                    <input
+                      id="personal-note-time"
+                      type="time"
+                      value={noteTime}
+                      onChange={(e) => setNoteTime(e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!noteTitle.trim()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    >
+                      <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                      Ajouter
+                    </button>
+                  </div>
+                  {noteTime && (
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                      Alerte navigateur + carillon déclenchés à {noteTime} ({activeTimezone}), même depuis un autre onglet.
+                    </p>
+                  )}
+                </form>
+              </div>
             </div>
 
             {/* Upcoming Events */}
@@ -395,6 +647,49 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Global Upcoming Personal Reminders */}
+            <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Prochains rappels personnels
+                </h2>
+                <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                  {upcomingNotes.length}
+                </span>
+              </div>
+              {upcomingNotes.length > 0 ? (
+                <div
+                  data-testid="calendar-upcoming-notes"
+                  className="mt-2.5 divide-y divide-slate-100 dark:divide-slate-800"
+                >
+                  {upcomingNotes.slice(0, 5).map((note) => (
+                    <button
+                      key={note.id}
+                      type="button"
+                      onClick={() => selectAndFocusDate(note.date)}
+                      className="flex w-full items-center justify-between gap-3 py-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded px-1 -mx-1"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
+                          {note.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {note.time ? `Rappel à ${note.time}` : 'Note de journée'}
+                        </div>
+                      </div>
+                      <span className="font-mono text-xs text-emerald-700 tabular-nums shrink-0 dark:text-emerald-300">
+                        {note.date}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-400 dark:text-slate-500">
+                  Aucun rappel personnel à venir.
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Right: Interactive Monthly Grid */}
@@ -411,9 +706,40 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </button>
                 <div
                   data-testid="calendar-month-title"
-                  className="min-w-[140px] text-center text-base font-semibold text-slate-900 dark:text-slate-100"
+                  className="flex items-center gap-1.5"
                 >
-                  {MONTH_NAMES_TITLE[viewMonth - 1]} {viewYear}
+                  <label htmlFor="calendar-grid-month-select" className="sr-only">
+                    Mois affiché
+                  </label>
+                  <select
+                    id="calendar-grid-month-select"
+                    aria-label="Mois affiché"
+                    value={viewMonth}
+                    onChange={(e) => setViewMonth(Number(e.target.value))}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {MONTH_NAMES_TITLE.map((name, idx) => (
+                      <option key={name} value={idx + 1}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor="calendar-grid-year-select" className="sr-only">
+                    Année affichée
+                  </label>
+                  <select
+                    id="calendar-grid-year-select"
+                    aria-label="Année affichée"
+                    value={viewYear}
+                    onChange={(e) => setViewYear(Number(e.target.value))}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-sm font-semibold tabular-nums text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {CALENDAR_YEARS.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <button
                   type="button"
@@ -475,8 +801,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {row.cells.map((cell) => {
                         const isSelected = cell.isoDate === selectedInfo.date;
                         const isToday = cell.isoDate === todayInfo.date;
-                        const hasEvents = cell.events.length > 0;
-                        const eventTooltip = cell.events.map((e) => e.title).join(' · ');
+                        const dayNotes = notesByDate.get(cell.isoDate) ?? [];
+                        const hasEvents = cell.events.length > 0 || dayNotes.length > 0;
+                        const eventTooltip = [
+                          ...cell.events.map((e) => e.title),
+                          ...dayNotes.map((n) => n.title),
+                        ].join(' · ');
                         return (
                           <td key={cell.isoDate} className="p-0.5 sm:p-1">
                             <button
@@ -506,9 +836,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                   className={`mt-0.5 h-1 w-3 rounded-full ${
                                     isSelected
                                       ? 'bg-white dark:bg-slate-950'
-                                      : cell.hasPublicHoliday
-                                        ? 'bg-amber-600 dark:bg-amber-400'
-                                        : 'bg-blue-600 dark:bg-sky-400'
+                                      : dayNotes.length > 0
+                                        ? 'bg-emerald-500 dark:bg-emerald-400'
+                                        : cell.hasPublicHoliday
+                                          ? 'bg-amber-600 dark:bg-amber-400'
+                                          : 'bg-blue-600 dark:bg-sky-400'
                                   }`}
                                 />
                               )}
@@ -525,9 +857,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
               <span>Aujourd’hui : bordure bleue</span>
               <span aria-hidden="true">·</span>
-              <span>Férié (FR) : teinte ambre</span>
+              <span>Férié ({holidayCountry}) : teinte ambre</span>
               <span aria-hidden="true">·</span>
               <span>Astronomie / repère : trait bleu</span>
+              <span aria-hidden="true">·</span>
+              <span>Note personnelle : trait vert</span>
             </div>
           </div>
         </div>
@@ -544,7 +878,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               Calculateur de délai entre deux dates
             </h2>
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Calculez la durée exacte en jours calendaires, semaines, mois/années et jours ouvrés français entre une date source et une date cible.
+              Calculez la durée exacte à la seconde près (jours, heures, minutes, secondes, mois/années et jours ouvrés {holidayCountry}).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -561,9 +895,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               onClick={() =>
                 onOpenApiPreset({
                   endpoint: 'calendar_diff',
-                  from: diffFrom,
-                  to: diffTo,
-                  inclusive: diffInclusive,
+                  from: diffFromQuery,
+                  to: diffToQuery,
+                  inclusive: diffInclusive && !diffHasCustomTime,
+                  country: holidayCountry,
                 })
               }
               className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
@@ -576,14 +911,38 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Controls */}
           <div className="space-y-4 lg:col-span-5 min-w-0">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto_1fr] sm:items-end">
-              <div>
+            {/* Source Date + Time */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="diff-from-date"
-                  className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  className="text-xs font-medium text-slate-600 dark:text-slate-400"
                 >
-                  Date source
+                  Date &amp; heure source
                 </label>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snap = getTimeSnapshot(activeTimezone, new Date(), null, false);
+                      setDiffFrom(snap.date);
+                      setDiffFromTime(snap.time);
+                    }}
+                    className="font-medium text-blue-600 hover:underline dark:text-sky-400"
+                  >
+                    Maintenant
+                  </button>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setDiffFromTime('00:00:00')}
+                    className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  >
+                    00:00:00
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_132px]">
                 <input
                   id="diff-from-date"
                   type="date"
@@ -591,29 +950,65 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   max="2100-12-31"
                   value={diffFrom}
                   onChange={(e) => setDiffFrom(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <input
+                  id="diff-from-time"
+                  aria-label="Heure source (heures, minutes, secondes)"
+                  type="time"
+                  step="1"
+                  value={diffFromTime}
+                  onChange={(e) => setDiffFromTime(e.target.value || '00:00:00')}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
+            </div>
 
+            <div className="flex items-center justify-center">
               <button
                 type="button"
                 aria-label="Inverser la date source et la date cible"
                 onClick={() => {
                   setDiffFrom(diffTo);
                   setDiffTo(diffFrom);
+                  setDiffFromTime(diffToTime);
+                  setDiffToTime(diffFromTime);
                 }}
-                className="inline-flex h-10 items-center justify-center rounded-lg border border-slate-200 px-3 text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
-                <ArrowRightLeft className="h-4 w-4" />
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                Inverser source / cible
               </button>
+            </div>
 
-              <div>
+            {/* Target Date + Time */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="diff-to-date"
-                  className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  className="text-xs font-medium text-slate-600 dark:text-slate-400"
                 >
-                  Date cible
+                  Date &amp; heure cible
                 </label>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDiffToTime('00:00:00')}
+                    className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  >
+                    00:00:00
+                  </button>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setDiffToTime('23:59:59')}
+                    className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  >
+                    23:59:59
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_132px]">
                 <input
                   id="diff-to-date"
                   type="date"
@@ -621,19 +1016,35 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   max="2100-12-31"
                   value={diffTo}
                   onChange={(e) => setDiffTo(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <input
+                  id="diff-to-time"
+                  aria-label="Heure cible (heures, minutes, secondes)"
+                  type="time"
+                  step="1"
+                  value={diffToTime}
+                  onChange={(e) => setDiffToTime(e.target.value || '00:00:00')}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-sm text-slate-900 dark:[color-scheme:dark] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label
+              className={`flex items-center gap-2 text-xs font-medium ${
+                diffHasCustomTime
+                  ? 'text-slate-400 dark:text-slate-500'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
               <input
                 type="checkbox"
-                checked={diffInclusive}
+                checked={diffInclusive && !diffHasCustomTime}
+                disabled={diffHasCustomTime}
                 onChange={(e) => setDiffInclusive(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300"
+                className="h-4 w-4 rounded border-slate-300 disabled:opacity-50"
               />
-              Inclure la date de fin dans le décompte (+1 jour)
+              Inclure la date de fin (+1 jour, hors heure personnalisée)
             </label>
 
             <div className="flex flex-wrap gap-1.5">
@@ -672,13 +1083,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         ? 'Délai à venir'
                         : diffResult.direction === 'past'
                           ? 'Écart dans le passé'
-                          : 'Dates identiques'}
+                          : 'Dates et heures identiques'}
                     </div>
                     <div
                       data-testid="diff-total-days"
-                      className="mt-1 font-mono text-3xl font-bold text-slate-900 tabular-nums dark:text-slate-50"
+                      className="mt-1 font-mono text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums dark:text-slate-50"
                     >
-                      {diffResult.totalDays} {diffResult.totalDays > 1 ? 'jours' : 'jour'}
+                      {diffResult.formattedDuration}
                     </div>
                   </div>
                   <div className="text-right font-mono text-xs text-slate-600 tabular-nums dark:text-slate-300">
@@ -687,18 +1098,50 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </div>
                     <div className="mt-0.5 text-slate-500 dark:text-slate-400">
                       {diffResult.breakdown.years} an · {diffResult.breakdown.months} mois · {diffResult.breakdown.days} j
+                      {diffResult.hasTime
+                        ? ` · ${diffResult.breakdown.hours} h · ${diffResult.breakdown.minutes} min · ${diffResult.breakdown.seconds} s`
+                        : ''}
                     </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">Jours ouvrés (FR)</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Total heures</div>
+                    <div
+                      data-testid="diff-total-hours"
+                      className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-100"
+                    >
+                      {diffResult.exactTotalHours.toLocaleString('fr-FR')} h
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Total minutes</div>
+                    <div
+                      data-testid="diff-total-minutes"
+                      className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-100"
+                    >
+                      {diffResult.exactTotalMinutes.toLocaleString('fr-FR')} min
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Total secondes</div>
+                    <div
+                      data-testid="diff-total-seconds"
+                      className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-100"
+                    >
+                      {diffResult.totalSeconds.toLocaleString('fr-FR')} s
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      Jours ouvrés ({holidayCountry})
+                    </div>
                     <div
                       data-testid="diff-business-days"
                       className="mt-1 font-mono text-lg font-bold text-blue-600 tabular-nums dark:text-sky-400"
                     >
-                      {diffResult.frenchBusinessDays}
+                      {diffResult.businessDays}
                     </div>
                   </div>
                   <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
@@ -713,18 +1156,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {diffResult.weekendDays}
                     </div>
                   </div>
-                  <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">Heures</div>
-                    <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                      {diffResult.totalHours.toLocaleString('fr-FR')}
-                    </div>
-                  </div>
                 </div>
 
                 {diffResult.holidaysInRange.length > 0 && (
                   <div className="text-xs text-slate-600 dark:text-slate-400">
                     <span className="font-medium text-slate-700 dark:text-slate-300">
-                      Jours fériés (FR) dans l’intervalle :{' '}
+                      Jours fériés ({holidayCountry}) dans l’intervalle :{' '}
                     </span>
                     {diffResult.holidaysInRange
                       .map((h) => `${h.date} (${h.title})`)
@@ -734,7 +1171,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </div>
             ) : (
               <p className="text-sm text-rose-600 dark:text-rose-400">
-                Veuillez saisir deux dates valides comprises entre 1900 et 2100.
+                Veuillez saisir deux dates et heures valides comprises entre 1900 et 2100.
               </p>
             )}
           </div>
@@ -754,7 +1191,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 Calcul d’échéance (+ / -)
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Ajoutez ou retranchez des jours calendaires, semaines, mois, années ou jours ouvrés français.
+                Ajoutez ou retranchez des jours calendaires, semaines, mois, années ou jours ouvrés ({holidayCountry}).
               </p>
             </div>
             <button
@@ -765,6 +1202,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   date: addDate,
                   addUnit,
                   addAmount: String(signedAmount),
+                  country: holidayCountry,
                 })
               }
               className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
@@ -855,7 +1293,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   onChange={(e) => setAddUnit(e.target.value as CalendarAddUnit)}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
-                  <option value="businessDays">Jours ouvrés (FR)</option>
+                  <option value="businessDays">Jours ouvrés ({holidayCountry})</option>
                   <option value="days">Jours calendaires</option>
                   <option value="weeks">Semaines</option>
                   <option value="months">Mois</option>
@@ -878,17 +1316,35 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 >
                   {addResult.calendar.formattedDate}
                 </div>
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="tabular-nums">
                     Semaine {addResult.calendar.isoWeek} · Jour {addResult.calendar.dayOfYear} / {addResult.calendar.daysInYear}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => selectAndFocusDate(addResult.resultDate)}
-                    className="font-medium text-blue-600 hover:underline dark:text-sky-400"
-                  >
-                    Afficher sur le calendrier
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ics = buildIcsEvent({
+                          uid: `echeance-${addResult.resultDate}`,
+                          summary: `Échéance (${addDirection > 0 ? '+' : ''}${signedAmount} ${addUnit})`,
+                          description: `Calculée depuis le ${addResult.sourceDate}`,
+                          date: addResult.resultDate,
+                        });
+                        if (ics) downloadIcsFile(`echeance-${addResult.resultDate}.ics`, ics);
+                      }}
+                      className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline dark:text-sky-400"
+                    >
+                      <Download aria-hidden="true" className="h-3 w-3" />
+                      .ics
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectAndFocusDate(addResult.resultDate)}
+                      className="font-medium text-blue-600 hover:underline dark:text-sky-400"
+                    >
+                      Afficher sur le calendrier
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -966,6 +1422,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   onOpenApiPreset({
                     endpoint: 'calendar_holidays',
                     year: String(eventsYear),
+                    country: holidayCountry,
                   })
                 }
                 className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
@@ -979,7 +1436,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div className="inline-flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
               {[
                 { id: 'all' as const, label: 'Tous' },
-                { id: 'holidays' as const, label: 'Fériés FR (11)' },
+                { id: 'holidays' as const, label: `Fériés ${holidayCountry} (${yearPublicHolidaysCount})` },
                 { id: 'astronomy' as const, label: 'Saisons & heure' },
               ].map((tab) => (
                 <button

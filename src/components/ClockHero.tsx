@@ -46,12 +46,18 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const searchResults = useMemo<ZoneSearchResult[]>(() => {
     return searchTimezones(searchQuery, now, 12);
   }, [searchQuery, now]);
+
+  useEffect(() => {
+    setActiveSearchIndex(0);
+  }, [searchResults]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -59,8 +65,22 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
         setDropdownOpen(false);
       }
     };
+    const handleGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+          setDropdownOpen(true);
+        }
+      }
+    };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleGlobalKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleGlobalKey);
+    };
   }, []);
 
   const copyValue = async (key: string, value: string) => {
@@ -146,6 +166,7 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
             className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
           />
           <input
+            ref={searchInputRef}
             id="city-timezone-search"
             type="text"
             value={searchQuery}
@@ -155,9 +176,20 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
               setDropdownOpen(true);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && searchResults.length > 0) {
+              if (!dropdownOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                setDropdownOpen(true);
+                return;
+              }
+              if (e.key === 'ArrowDown' && searchResults.length > 0) {
                 e.preventDefault();
-                onSelectTimezone(searchResults[0].timezone);
+                setActiveSearchIndex((prev) => (prev + 1) % searchResults.length);
+              } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
+                e.preventDefault();
+                setActiveSearchIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length);
+              } else if (e.key === 'Enter' && searchResults.length > 0) {
+                e.preventDefault();
+                const chosen = searchResults[activeSearchIndex] ?? searchResults[0];
+                onSelectTimezone(chosen.timezone);
                 setSearchQuery('');
                 setDropdownOpen(false);
               } else if (e.key === 'Escape') {
@@ -179,37 +211,45 @@ export const ClockHero: React.FC<ClockHeroProps> = ({
                   Aucun fuseau trouvé pour « {searchQuery} ».
                 </div>
               ) : (
-                searchResults.map((item) => (
-                  <button
-                    key={`${item.timezone}-${item.slug ?? 'iana'}`}
-                    type="button"
-                    role="option"
-                    aria-selected={item.timezone === snapshot.timezone}
-                    onClick={() => {
-                      onSelectTimezone(item.timezone);
-                      setSearchQuery('');
-                      setDropdownOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    <div className="min-w-0 pr-4">
-                      <span className="font-medium text-slate-900 dark:text-slate-100">
-                        {item.city ?? item.timezone}
-                      </span>
-                      {item.country && (
-                        <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
-                          {item.country}
+                searchResults.map((item, idx) => {
+                  const isHighlighted = idx === activeSearchIndex;
+                  return (
+                    <button
+                      key={`${item.timezone}-${item.slug ?? 'iana'}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted || item.timezone === snapshot.timezone}
+                      onMouseEnter={() => setActiveSearchIndex(idx)}
+                      onClick={() => {
+                        onSelectTimezone(item.timezone);
+                        setSearchQuery('');
+                        setDropdownOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between px-4 py-2.5 text-left text-sm transition-colors ${
+                        isHighlighted
+                          ? 'bg-blue-50 dark:bg-sky-950/60'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-4">
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          {item.city ?? item.timezone}
                         </span>
-                      )}
-                      <div className="truncate font-mono text-xs text-slate-400 dark:text-slate-500">
-                        {item.timezone}
+                        {item.country && (
+                          <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
+                            {item.country}
+                          </span>
+                        )}
+                        <div className="truncate font-mono text-xs text-slate-400 dark:text-slate-500">
+                          {item.timezone}
+                        </div>
                       </div>
-                    </div>
-                    <span className="font-mono text-xs font-medium text-slate-600 tabular-nums shrink-0 dark:text-slate-300">
-                      UTC{item.utcOffset}
-                    </span>
-                  </button>
-                ))
+                      <span className="font-mono text-xs font-medium text-slate-600 tabular-nums shrink-0 dark:text-slate-300">
+                        UTC{item.utcOffset}
+                      </span>
+                    </button>
+                  );
+                })
               )}
             </div>
           )}
