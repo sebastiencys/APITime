@@ -7,6 +7,7 @@ import { CalendarView } from './components/CalendarView.tsx';
 import { TimersView } from './components/TimersView.tsx';
 import { FormatConverterView } from './components/FormatConverterView.tsx';
 import { ApiExplorer, ExplorerPreset } from './components/ApiExplorer.tsx';
+import { BackupModal } from './components/BackupModal.tsx';
 import { DEFAULT_PINNED_SLUGS } from './lib/cities.ts';
 import {
   getTimeSnapshot,
@@ -16,6 +17,8 @@ import {
   resolveLocationQuery,
   InstantUnitOption,
 } from './lib/timeEngine.ts';
+import { HolidayCountry, parseHolidayCountry } from './lib/calendarEngine.ts';
+import { ApiTimeBackupPayload, buildBackupPayload } from './lib/backupConfig.ts';
 import {
   computeStopwatchStats,
   computeTimerRemaining,
@@ -94,6 +97,15 @@ export default function App() {
     readStored<boolean>('apitime:dark', false)
   );
 
+  const [holidayCountry, setHolidayCountry] = useState<HolidayCountry>(() => {
+    try {
+      return parseHolidayCountry(window.localStorage.getItem('apitime:calendar_country:v1'));
+    } catch {
+      return 'FR';
+    }
+  });
+
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [explorerPreset, setExplorerPreset] = useState<ExplorerPreset | null>(null);
 
   const { now, sync, calibrate } = useServerClock();
@@ -311,6 +323,61 @@ export default function App() {
     setActiveView('api');
   };
 
+  const currentBackupPayload = useMemo(
+    () =>
+      buildBackupPayload({
+        tzMode,
+        manualTimezone,
+        use24h,
+        isDark,
+        pinnedSlugs,
+        comparatorTargets,
+        holidayCountry,
+        soundEnabled: timerStore.soundEnabled,
+        calendarNotes: calendarNotes.notes,
+        timers: timerStore.timers,
+        stopwatches: timerStore.stopwatches,
+      }),
+    [
+      tzMode,
+      manualTimezone,
+      use24h,
+      isDark,
+      pinnedSlugs,
+      comparatorTargets,
+      holidayCountry,
+      timerStore.soundEnabled,
+      timerStore.timers,
+      timerStore.stopwatches,
+      calendarNotes.notes,
+    ]
+  );
+
+  const handleApplyBackupImport = (
+    payload: ApiTimeBackupPayload,
+    options: { includeTimers: boolean }
+  ) => {
+    setTzMode(payload.preferences.tzMode);
+    setManualTimezone(payload.preferences.manualTimezone);
+    setUse24h(payload.preferences.use24h);
+    setIsDark(payload.preferences.isDark);
+    if (payload.preferences.pinnedSlugs.length > 0) {
+      setPinnedSlugs(payload.preferences.pinnedSlugs);
+    }
+    setComparatorTargets(payload.preferences.comparatorTargets);
+    setHolidayCountry(payload.preferences.holidayCountry);
+    calendarNotes.replaceNotes(payload.calendarNotes);
+    if (options.includeTimers) {
+      timerStore.replaceStoreData(
+        payload.timers,
+        payload.stopwatches,
+        payload.preferences.soundEnabled
+      );
+    } else {
+      timerStore.setSoundEnabled(payload.preferences.soundEnabled);
+    }
+  };
+
   const activeTimerIndicator = useMemo<ActiveTimerIndicator | null>(() => {
     if (timerStore.ringingTimerIds.length > 0) {
       const ringingTimer =
@@ -372,6 +439,7 @@ export default function App() {
         onToggleDark={() => setIsDark((v) => !v)}
         onNavigate={setActiveView}
         onStopAlarms={timerStore.stopAllAlarms}
+        onOpenBackup={() => setBackupModalOpen(true)}
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
@@ -421,6 +489,8 @@ export default function App() {
             now={now}
             activeTimezone={activeTimezone}
             notes={calendarNotes.notes}
+            holidayCountry={holidayCountry}
+            onChangeHolidayCountry={setHolidayCountry}
             onAddNote={calendarNotes.addNote}
             onDeleteNote={calendarNotes.deleteNote}
             onOpenApiPreset={openExplorerPreset}
@@ -489,9 +559,22 @@ export default function App() {
             >
               API &amp; Documentation
             </button>
+            <button
+              type="button"
+              onClick={() => setBackupModalOpen(true)}
+              className="hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              Sauvegarde JSON
+            </button>
           </div>
         </div>
       </footer>
+      <BackupModal
+        isOpen={backupModalOpen}
+        currentBackup={currentBackupPayload}
+        onClose={() => setBackupModalOpen(false)}
+        onApplyImport={handleApplyBackupImport}
+      />
       <OfflineIndicator />
     </div>
   );

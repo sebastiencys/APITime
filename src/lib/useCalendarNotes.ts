@@ -74,9 +74,14 @@ export function useCalendarNotes(activeTimezone: string, soundEnabled: boolean) 
     setNotes((prev) => prev.filter((n) => n.id !== id));
   }, []);
 
+  const replaceNotes = useCallback((nextNotes: PersonalCalendarNote[]) => {
+    setNotes(nextNotes);
+  }, []);
+
   return {
     notes,
     addNote,
     deleteNote,
+    replaceNotes,
   };
 }

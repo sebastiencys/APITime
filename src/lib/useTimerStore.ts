@@ -457,6 +457,20 @@ export function useTimerStore() {
     setStopwatches((prev) => prev.map((sw) => pauseStopwatch(sw, now)));
   }, []);
 
+  const replaceStoreData = useCallback(
+    (
+      nextTimers: CountdownTimerState[],
+      nextStopwatches: StopwatchState[],
+      nextSoundEnabled: boolean
+    ) => {
+      setRingingTimerIds([]);
+      setTimers(nextTimers.length > 0 ? nextTimers : DEFAULT_TIMERS);
+      setStopwatches(nextStopwatches.length > 0 ? nextStopwatches : DEFAULT_STOPWATCHES);
+      setSoundEnabled(nextSoundEnabled);
+    },
+    []
+  );
+
   return {
     timers,
     stopwatches,
@@ -486,5 +500,6 @@ export function useTimerStore() {
     handleDeleteStopwatch,
     handleStartAllStopwatches,
     handlePauseAllStopwatches,
+    replaceStoreData,
   };
 }

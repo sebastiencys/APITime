@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ArrowRightLeft,
   Code2,
+  FileJson,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAStatusControls.tsx';
 
@@ -26,6 +27,7 @@ interface TopBarProps {
   onToggleDark: () => void;
   onNavigate: (view: AppView) => void;
   onStopAlarms?: () => void;
+  onOpenBackup?: () => void;
 }
 
 const DIRECT_NAV_ITEMS: { id: AppView; label: string; mobileLabel: string }[] = [
@@ -62,6 +64,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDark,
   onNavigate,
   onStopAlarms,
+  onOpenBackup,
 }) => {
   const showTimerChip = Boolean(activeTimerIndicator && activeView !== 'timers');
   const isToolsDropdownActive = activeView === 'convert' || activeView === 'api';
@@ -221,6 +224,37 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </button>
                   );
                 })}
+                {onOpenBackup && (
+                  <>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="nav-item-backup"
+                      onClick={() => {
+                        setDesktopMenuOpen(false);
+                        setMobileMenuOpen(false);
+                        onOpenBackup();
+                      }}
+                      className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-slate-700 transition-colors hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/80"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
+                      >
+                        <FileJson className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold">
+                          Sauvegarde &amp; Import JSON
+                        </span>
+                        <span className="mt-0.5 block text-xs font-normal text-slate-500 dark:text-slate-400">
+                          Exporter ou restaurer horloges, notes et réglages
+                        </span>
+                      </span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -386,6 +420,37 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </button>
               );
             })}
+            {onOpenBackup && (
+              <>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mobile-nav-item-backup"
+                  onClick={() => {
+                    setDesktopMenuOpen(false);
+                    setMobileMenuOpen(false);
+                    onOpenBackup();
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-slate-700 transition-colors hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="text-slate-400 dark:text-slate-500"
+                  >
+                    <FileJson className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">
+                      Sauvegarde &amp; Import JSON
+                    </span>
+                    <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                      Exporter ou restaurer vos réglages et notes
+                    </span>
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -234,6 +234,112 @@ async function createApp() {
     });
   });
 
+  // 4c. Batch convert multiple timestamps / dates in one JSON request
+  app.post('/api/v1/convert/batch', (req: Request, res: Response) => {
+    const body = req.body as
+      | { values?: unknown; tz?: unknown; unit?: unknown }
+      | undefined;
+
+    if (!body || !Array.isArray(body.values) || body.values.length === 0) {
+      res.status(400).json({
+        error: 'INVALID_BODY',
+        message:
+          'Le corps JSON doit contenir un tableau non vide "values" (max 50 valeurs).',
+      });
+      return;
+    }
+
+    if (body.values.length > 50) {
+      res.status(400).json({
+        error: 'BATCH_LIMIT_EXCEEDED',
+        message: 'Maximum 50 valeurs par requête batch.',
+      });
+      return;
+    }
+
+    const tzParam =
+      typeof body.tz === 'string' && body.tz.trim() ? body.tz.trim() : undefined;
+    if (tzParam && tzParam.length > 80) {
+      res.status(400).json({
+        error: 'INVALID_PARAMETER',
+        message: 'Le paramètre "tz" dépasse 80 caractères.',
+      });
+      return;
+    }
+
+    let resolvedTz = 'UTC';
+    if (tzParam) {
+      const resolved = resolveLocationQuery({ tz: tzParam });
+      if (!resolved) {
+        res.status(400).json({
+          error: 'INVALID_TIMEZONE',
+          message: `Fuseau horaire ou ville introuvable : "${tzParam}".`,
+        });
+        return;
+      }
+      resolvedTz = resolved.timezone;
+    }
+
+    const rawUnit =
+      typeof body.unit === 'string' ? body.unit.trim().toLowerCase() : 'auto';
+    if (rawUnit !== 'auto' && rawUnit !== 'seconds' && rawUnit !== 'millis') {
+      res.status(400).json({
+        error: 'INVALID_UNIT',
+        message: 'Le paramètre "unit" doit être "auto", "seconds" ou "millis".',
+      });
+      return;
+    }
+
+    const now = new Date();
+    const results = body.values.map((item) => {
+      const rawStr =
+        typeof item === 'string'
+          ? item.trim()
+          : typeof item === 'number' && Number.isFinite(item)
+            ? String(item)
+            : '';
+
+      if (!rawStr || rawStr.length > 80) {
+        return {
+          query: String(item),
+          ok: false,
+          error: 'Valeur de date ou timestamp invalide',
+        };
+      }
+
+      const converted = convertInstantFormat(
+        rawStr,
+        { tz: resolvedTz, unit: rawUnit as InstantUnitOption },
+        now
+      );
+
+      if (!converted) {
+        return {
+          query: rawStr,
+          ok: false,
+          error: 'Format de date ou timestamp non reconnu',
+        };
+      }
+
+      return {
+        query: rawStr,
+        ok: true,
+        data: converted,
+      };
+    });
+
+    res.json({
+      timezone: resolvedTz,
+      unit: rawUnit,
+      count: results.length,
+      results,
+      meta: {
+        requestedAtUtc: now.toISOString(),
+        source: 'iana-tzdb',
+      },
+    });
+  });
+
   // 5. Search & list supported cities and IANA timezones
   app.get('/api/v1/zones', (req: Request, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
@@ -663,6 +769,28 @@ async function createApp() {
               { name: 'unit', in: 'query', schema: { type: 'string', enum: ['auto', 'seconds', 'millis'], default: 'auto' } },
             ],
             responses: { '200': { description: 'Représentation multi-formats de l’instant' }, '400': { description: 'Valeur, unité ou fuseau invalide' } },
+          },
+        },
+        '/api/v1/convert/batch': {
+          post: {
+            summary: 'Convertit jusqu’à 50 timestamps Unix, dates ISO 8601, RFC 2822 ou SQL en une seule requête JSON',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['values'],
+                    properties: {
+                      values: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+                      tz: { type: 'string', default: 'UTC', example: 'Europe/Paris' },
+                      unit: { type: 'string', enum: ['auto', 'seconds', 'millis'], default: 'auto' },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { '200': { description: 'Résultats multi-formats agrégés' }, '400': { description: 'Corps JSON, unité ou fuseau invalide' } },
           },
         },
         '/api/v1/calendar': {

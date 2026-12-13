@@ -8,6 +8,7 @@ export type ApiEndpointId =
   | 'time'
   | 'converttz'
   | 'convert'
+  | 'convert_batch'
   | 'calendar'
   | 'calendar_diff'
   | 'calendar_add'
@@ -119,6 +120,16 @@ const ENDPOINT_DOCS: EndpointDoc[] = [
     example: '/api/v1/convert?value=1700000000&tz=Europe/Paris',
   },
   {
+    id: 'convert_batch',
+    method: 'POST',
+    path: '/api/v1/convert/batch',
+    summary:
+      'Convertit jusqu’à 50 timestamps Unix, dates ISO 8601, RFC 2822 ou SQL en une seule requête JSON.',
+    params:
+      'Corps JSON : { "values": ["1700000000", "2026-12-01T14:30:00Z"], "tz": "Europe/Paris", "unit": "auto" }',
+    example: '/api/v1/convert/batch',
+  },
+  {
     id: 'calendar',
     method: 'GET',
     path: '/api/v1/calendar',
@@ -223,6 +234,9 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
   const [convertValueInput, setConvertValueInput] = useState('1700000000');
   const [convertTzInput, setConvertTzInput] = useState('Europe/Paris');
   const [convertUnitInput, setConvertUnitInput] = useState<InstantUnitOption>('auto');
+  const [convertBatchText, setConvertBatchText] = useState(
+    '1700000000\n2026-12-01T14:30:00Z\nnow'
+  );
   const [zonesQuery, setZonesQuery] = useState('paris');
   const [zonesLimit, setZonesLimit] = useState('10');
   const [batchText, setBatchText] = useState(
@@ -284,6 +298,7 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         convertValue: string;
         convertTz: string;
         convertUnit: InstantUnitOption;
+        convertBatchValues: string;
         q: string;
         limit: string;
         batch: string;
@@ -331,6 +346,28 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         if (opts.convertUnit !== 'auto') params.set('unit', opts.convertUnit);
         const qs = params.toString();
         return { method: 'GET', path: qs ? `/api/v1/convert?${qs}` : '/api/v1/convert' };
+      }
+      if (ep === 'convert_batch') {
+        const values = opts.convertBatchValues
+          .split(/[\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const payload: {
+          values: string[];
+          tz?: string;
+          unit?: InstantUnitOption;
+        } = { values };
+        if (opts.convertTz.trim() && opts.convertTz.trim() !== 'UTC') {
+          payload.tz = opts.convertTz.trim();
+        }
+        if (opts.convertUnit !== 'auto') {
+          payload.unit = opts.convertUnit;
+        }
+        return {
+          method: 'POST',
+          path: '/api/v1/convert/batch',
+          body: JSON.stringify(payload, null, 2),
+        };
       }
       if (ep === 'calendar') {
         const params = new URLSearchParams();
@@ -546,6 +583,7 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
       convertValue: nextConvertValue,
       convertTz: nextConvertTz,
       convertUnit: nextConvertUnit,
+      convertBatchValues: convertBatchText,
       q: zonesQuery,
       limit: zonesLimit,
       batch: batchText,
@@ -584,6 +622,7 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         convertValue: '1700000000',
         convertTz: 'Europe/Paris',
         convertUnit: 'auto',
+        convertBatchValues: convertBatchText,
         q: 'paris',
         limit: '10',
         batch: 'Europe/Paris, America/New_York, Asia/Tokyo, Europe/London',
@@ -622,6 +661,7 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
         convertValue: convertValueInput,
         convertTz: convertTzInput,
         convertUnit: convertUnitInput,
+        convertBatchValues: convertBatchText,
         q: zonesQuery,
         limit: zonesLimit,
         batch: batchText,
@@ -655,6 +695,7 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
       convertValueInput,
       convertTzInput,
       convertUnitInput,
+      convertBatchText,
       zonesQuery,
       zonesLimit,
       batchText,
@@ -738,6 +779,7 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
       convertValue: convertValueInput,
       convertTz: convertTzInput,
       convertUnit: convertUnitInput,
+      convertBatchValues: convertBatchText,
       q: zonesQuery,
       limit: zonesLimit,
       batch: batchText,
@@ -1042,6 +1084,61 @@ export const ApiExplorer: React.FC<ApiExplorerProps> = ({ preset }) => {
                       onChange={setConvertTzInput}
                       commitOnBlur
                     />
+                  </div>
+                </div>
+              )}
+
+              {endpoint === 'convert_batch' && (
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="api-convert-batch-values"
+                      className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Valeurs à convertir (une par ligne, max 50)
+                    </label>
+                    <textarea
+                      id="api-convert-batch-values"
+                      rows={4}
+                      value={convertBatchText}
+                      onChange={(e) => setConvertBatchText(e.target.value)}
+                      placeholder={'1700000000\n2026-12-01T14:30:00Z\nnow'}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="api-convert-batch-unit"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                      >
+                        Unité (<code className="font-mono">unit</code>)
+                      </label>
+                      <select
+                        id="api-convert-batch-unit"
+                        value={convertUnitInput}
+                        onChange={(e) => setConvertUnitInput(e.target.value as InstantUnitOption)}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        <option value="auto">auto (s / ms)</option>
+                        <option value="seconds">seconds</option>
+                        <option value="millis">millis</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="api-convert-batch-tz"
+                        className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400"
+                      >
+                        Fuseau (<code className="font-mono">tz</code>)
+                      </label>
+                      <TimezoneAutocomplete
+                        id="api-convert-batch-tz"
+                        value={convertTzInput}
+                        onChange={setConvertTzInput}
+                        commitOnBlur
+                      />
+                    </div>
                   </div>
                 </div>
               )}

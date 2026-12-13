@@ -60,6 +60,8 @@ interface CalendarViewProps {
   now: Date;
   activeTimezone: string;
   notes: PersonalCalendarNote[];
+  holidayCountry?: HolidayCountry;
+  onChangeHolidayCountry?: (country: HolidayCountry) => void;
   onAddNote: (date: string, title: string, time?: string) => void;
   onDeleteNote: (id: string) => void;
   onOpenApiPreset: (preset: Omit<ExplorerPreset, 'nonce'>) => void;
@@ -138,11 +140,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   now,
   activeTimezone,
   notes,
+  holidayCountry: controlledCountry,
+  onChangeHolidayCountry,
   onAddNote,
   onDeleteNote,
   onOpenApiPreset,
 }) => {
-  const [holidayCountry, setHolidayCountry] = useState<HolidayCountry>(() => readStoredCountry());
+  const [localHolidayCountry, setLocalHolidayCountry] = useState<HolidayCountry>(() =>
+    readStoredCountry()
+  );
+  const holidayCountry = controlledCountry ?? localHolidayCountry;
+  const setHolidayCountry = (next: HolidayCountry) => {
+    if (onChangeHolidayCountry) {
+      onChangeHolidayCountry(next);
+    } else {
+      setLocalHolidayCountry(next);
+    }
+  };
   const [noteTitle, setNoteTitle] = useState('');
   const [noteTime, setNoteTime] = useState('');
 
